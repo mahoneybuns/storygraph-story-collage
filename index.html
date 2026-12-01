@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>StoryGraph cover collages</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Cormorant+Garamond:ital,wght@0,600;1,500;1,600&family=DM+Serif+Display:ital@0;1&family=Fraunces:ital,opsz,wght@0,144,600;1,144,500&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=Lora:ital,wght@0,600;1,500&family=Outfit:wght@400;500;600&family=Playfair+Display:ital,wght@0,600;1,500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="css/styles.css" />
+  </head>
+  <body>
+    <div class="page">
+      <header class="hero">
+        <p class="eyebrow">StoryGraph → Instagram</p>
+        <h1>Cover collages for your reading stories</h1>
+        <p class="lede">
+          Import a StoryGraph or Goodreads CSV. The first story is a title card;
+          stats adapt to the source, then covers fill as many stories as you need.
+        </p>
+      </header>
+
+      <section class="import-card" id="dropzone">
+        <input id="file-input" class="file-input" type="file" accept=".csv,text/csv" />
+        <div class="import-copy">
+          <strong>Drop a StoryGraph or Goodreads CSV here</strong>
+          <span>or click to choose a file. Nothing leaves this browser.</span>
+        </div>
+        <div class="import-actions">
+          <label class="btn btn-primary" for="file-input">Choose CSV</label>
+          <button type="button" class="btn btn-ghost" id="sample-btn">Try sample library</button>
+        </div>
+        <p class="filename" id="filename" hidden></p>
+        <p class="hint">
+          StoryGraph: Account → Export library. Goodreads: My Books → Import/Export → Export library.
+        </p>
+      </section>
+
+      <p class="status" id="status" hidden></p>
+
+      <section class="workspace" id="workspace" hidden>
+        <aside class="library">
+          <div class="toolbar">
+            <label>
+              Year
+              <select id="year-filter"></select>
+            </label>
+            <label>
+              Month
+              <select id="month-filter">
+                <option value="">All months</option>
+                <option value="1">January</option>
+                <option value="2">February</option>
+                <option value="3">March</option>
+                <option value="4">April</option>
+                <option value="5">May</option>
+                <option value="6">June</option>
+                <option value="7">July</option>
+                <option value="8">August</option>
+                <option value="9">September</option>
+                <option value="10">October</option>
+                <option value="11">November</option>
+                <option value="12">December</option>
+              </select>
+            </label>
+            <label>
+              Status
+              <select id="status-filter">
+                <option value="read">Read</option>
+                <option value="currently reading">Currently reading</option>
+                <option value="did-not-finish">Did not finish</option>
+                <option value="all">All</option>
+              </select>
+            </label>
+            <label>
+              Sort
+              <select id="sort-filter">
+                <option value="date-desc">Date read (newest)</option>
+                <option value="date-asc">Date read (oldest)</option>
+                <option value="title">Title A–Z</option>
+                <option value="author">Author A–Z</option>
+                <option value="rating-desc">Rating (high to low)</option>
+                <option value="rating-asc">Rating (low to high)</option>
+                <option value="added-desc">Date added (newest)</option>
+              </select>
+            </label>
+          </div>
+          <div class="select-row">
+            <button type="button" class="btn btn-small" id="select-visible">Use all visible</button>
+            <button type="button" class="btn btn-small" id="clear-selection">Clear stories</button>
+            <span id="counts"></span>
+          </div>
+          <div class="book-grid" id="book-grid"></div>
+        </aside>
+
+        <section class="composer">
+          <div class="composer-controls">
+            <label>
+              Title card
+              <input id="story-title" type="text" maxlength="80" />
+            </label>
+            <label>
+              Books per story
+              <select id="per-page">
+                <option value="auto">Auto (keep titles readable)</option>
+                <option value="4">4</option>
+                <option value="6">6</option>
+                <option value="9">9</option>
+                <option value="12">12</option>
+                <option value="16">16</option>
+                <option value="20">20</option>
+                <option value="24">24</option>
+                <option value="30">30</option>
+              </select>
+            </label>
+            <label>
+              Theme
+              <select id="theme">
+                <option value="parchment">Parchment</option>
+                <option value="midnight">Midnight</option>
+                <option value="sage">Sage</option>
+                <option value="blush">Blush</option>
+                <option value="custom">Custom colors</option>
+              </select>
+            </label>
+            <div class="custom-colors" id="custom-colors" hidden>
+              <label>Background <input id="color-bg" type="color" value="#f3e6d4" /></label>
+              <label>Accent <input id="color-accent" type="color" value="#8f2d2a" /></label>
+            </div>
+            <label>
+              Font
+              <select id="font-family">
+                <option value="Cormorant Garamond">Cormorant Garamond</option>
+                <option value="Playfair Display">Playfair Display</option>
+                <option value="Fraunces">Fraunces</option>
+                <option value="Libre Baskerville">Libre Baskerville</option>
+                <option value="DM Serif Display">DM Serif Display</option>
+                <option value="Lora">Lora</option>
+                <option value="Outfit">Outfit</option>
+                <option value="Bebas Neue">Bebas Neue</option>
+              </select>
+            </label>
+            <label>
+              Text size
+              <select id="text-size">
+                <option value="0.82">Small</option>
+                <option value="1" selected>Medium</option>
+                <option value="1.22">Large</option>
+                <option value="1.42">Extra large</option>
+              </select>
+            </label>
+            <label>
+              Text color
+              <input id="text-color" type="color" value="#2b1c16" />
+            </label>
+            <label class="slider-label">
+              Photo opacity
+              <input id="bg-opacity" type="range" min="0" max="100" value="55" />
+            </label>
+            <label class="check-label">
+              <input id="include-stats" type="checkbox" checked />
+              Stat stories
+            </label>
+            <button type="button" class="btn btn-primary" id="download-btn">Download all stories</button>
+          </div>
+          <p class="field-label">Background photo · Unsplash</p>
+          <div class="bg-picks" id="bg-picks"></div>
+          <p class="hint" id="bg-credit">Solid color (no photo).</p>
+          <p class="hint" id="slide-summary"></p>
+          <div class="story-viewer">
+            <button type="button" class="story-nav" id="prev-story" aria-label="Previous story">‹</button>
+            <div class="story-viewport" id="story-viewport">
+              <div class="story-track" id="story-strip"></div>
+            </div>
+            <button type="button" class="story-nav" id="next-story" aria-label="Next story">›</button>
+          </div>
+          <p class="hint preview-hint" id="slide-caption">Swipe or use the arrows. Upload in order: title card first, then the cover pages.</p>
+        </section>
+      </section>
+    </div>
+    <script src="js/app.js"></script>
+  </body>
+</html>
