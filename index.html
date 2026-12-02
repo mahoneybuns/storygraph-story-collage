@@ -117,20 +117,6 @@
               </select>
             </label>
             <label>
-              Theme
-              <select id="theme">
-                <option value="parchment">Parchment</option>
-                <option value="midnight">Midnight</option>
-                <option value="sage">Sage</option>
-                <option value="blush">Blush</option>
-                <option value="custom">Custom colors</option>
-              </select>
-            </label>
-            <div class="custom-colors" id="custom-colors" hidden>
-              <label>Background <input id="color-bg" type="color" value="#f3e6d4" /></label>
-              <label>Accent <input id="color-accent" type="color" value="#8f2d2a" /></label>
-            </div>
-            <label>
               Font
               <select id="font-family">
                 <option value="Cormorant Garamond">Cormorant Garamond</option>
@@ -140,21 +126,29 @@
                 <option value="DM Serif Display">DM Serif Display</option>
                 <option value="Lora">Lora</option>
                 <option value="Outfit">Outfit</option>
-                <option value="Bebas Neue">Bebas Neue</option>
+                <option value="Bebas Neue" selected>Bebas Neue</option>
               </select>
             </label>
             <label>
               Text size
               <select id="text-size">
                 <option value="0.82">Small</option>
-                <option value="1" selected>Medium</option>
-                <option value="1.22">Large</option>
+                <option value="1">Medium</option>
+                <option value="1.22" selected>Large</option>
                 <option value="1.42">Extra large</option>
               </select>
             </label>
             <label>
               Text color
-              <input id="text-color" type="color" value="#2b1c16" />
+              <input id="text-color" type="color" value="#3a1f24" />
+            </label>
+            <label id="bg-color-label">
+              Background color
+              <input id="solid-color" type="color" value="#f4ddd6" />
+            </label>
+            <label>
+              Accent color
+              <input id="accent-color" type="color" value="#9c3d4a" />
             </label>
             <label class="slider-label">
               Photo opacity
@@ -177,7 +171,7 @@
             </div>
             <button type="button" class="story-nav" id="next-story" aria-label="Next story">›</button>
           </div>
-          <p class="hint preview-hint" id="slide-caption">Swipe or use the arrows. Upload in order: title card first, then the cover pages.</p>
+          <p class="hint preview-hint" id="slide-caption">Swipe or use the arrows. Upload in this order: title, covers, then stats.</p>
         </section>
       </section>
     </div>

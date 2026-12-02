@@ -25,13 +25,12 @@
     selectVisible: document.getElementById("select-visible"),
     clear: document.getElementById("clear-selection"),
     title: document.getElementById("story-title"),
-    theme: document.getElementById("theme"),
-    customColors: document.getElementById("custom-colors"),
-    colorBg: document.getElementById("color-bg"),
-    colorAccent: document.getElementById("color-accent"),
     fontFamily: document.getElementById("font-family"),
     textSize: document.getElementById("text-size"),
     textColor: document.getElementById("text-color"),
+    solidColor: document.getElementById("solid-color"),
+    bgColorLabel: document.getElementById("bg-color-label"),
+    accentColor: document.getElementById("accent-color"),
     bgOpacity: document.getElementById("bg-opacity"),
     bgPicks: document.getElementById("bg-picks"),
     bgCredit: document.getElementById("bg-credit"),
@@ -74,9 +73,9 @@
     },
     {
       id: "pages",
-      url: "https://images.unsplash.com/photo-1519682337058-a94d519337bc?auto=format&fit=crop&w=1080&h=1920&q=80",
-      credit: "Photo by Chad Madden on Unsplash",
-      creditUrl: "https://unsplash.com/photos/a94d519337bc",
+      url: "https://images.unsplash.com/photo-1741461500711-59b03bceb2ce?auto=format&fit=crop&w=1080&h=1920&q=80",
+      credit: "Photo by Giorgio Trovato on Unsplash",
+      creditUrl: "https://unsplash.com/photos/a-heart-shaped-latte-art-kySM9sW9OdA",
     },
     {
       id: "paper",
@@ -170,15 +169,25 @@
   });
   els.perPage.addEventListener("change", renderStory);
   els.includeStats.addEventListener("change", renderStory);
-  els.theme.addEventListener("change", function () {
-    syncCustomColors();
-    const preset = THEMES[els.theme.value];
-    if (preset) els.textColor.value = preset.ink;
-    renderStory();
-  });
-  [els.colorBg, els.colorAccent, els.textColor, els.bgOpacity].forEach(function (el) {
-    el.addEventListener("input", debounce(renderStory, 80));
-  });
+  const rerenderSoon = debounce(renderStory, 80);
+  if (els.textColor) {
+    els.textColor.addEventListener("input", function () {
+      els.textColor.dataset.touched = "1";
+      rerenderSoon();
+    });
+  }
+  if (els.solidColor) {
+    els.solidColor.addEventListener("input", function () {
+      syncSolidSwatch();
+      rerenderSoon();
+    });
+  }
+  if (els.accentColor) {
+    els.accentColor.addEventListener("input", rerenderSoon);
+  }
+  if (els.bgOpacity) {
+    els.bgOpacity.addEventListener("input", rerenderSoon);
+  }
   [els.fontFamily, els.textSize].forEach(function (el) {
     el.addEventListener("change", renderStory);
   });
@@ -210,7 +219,6 @@
   });
 
   initBgPicks();
-  syncCustomColors();
   if (els.file.files && els.file.files[0]) readFile(els.file.files[0]);
 
   function readFile(file) {
@@ -1259,7 +1267,7 @@
           label: "Moods",
           books: [],
           draw: function (ctx, images, theme, page, total) {
-            drawBarsSlide(ctx, "The mood", moodCounts.slice(0, 6), theme, page, total);
+            drawPieSlide(ctx, "The mood", moodCounts.slice(0, 6), theme, page, total);
           },
         });
       }
@@ -1391,7 +1399,7 @@
     const perPage = booksPerPage();
     const pages = books.length ? chunkBooks(books, perPage) : [];
     const stats = els.includeStats && els.includeStats.checked ? buildStatSlides(books) : [];
-    const totalSlides = 1 + stats.length + pages.length;
+    const totalSlides = 1 + pages.length + stats.length;
     const theme = currentTheme();
     const title = els.title.value || "2026 Reads";
     const sampleGrid = packGrid(Math.min(perPage, books.length || perPage));
@@ -1399,8 +1407,8 @@
     els.slideSummary.textContent =
       totalSlides +
       " stories · title" +
-      (stats.length ? " + " + stats.length + " stats" : "") +
-      (pages.length ? " + " + books.length + " covers (" + perPage + "/page, " + sampleGrid.cols + "×" + sampleGrid.rows + ")" : "");
+      (pages.length ? " + " + books.length + " covers (" + perPage + "/page, " + sampleGrid.cols + "×" + sampleGrid.rows + ")" : "") +
+      (stats.length ? " + " + stats.length + " stats" : "");
 
     const keepIndex = state.slideIndex;
 
@@ -1413,24 +1421,10 @@
     showSlide(keepIndex, true);
 
     let chain = Promise.resolve();
-    stats.forEach(function (stat, index) {
-      chain = chain.then(function () {
-        if (token !== renderToken) return;
-        return Promise.all(
-          (stat.books || []).map(function (book) {
-            return loadCoverImage(book);
-          })
-        ).then(function (images) {
-          if (token !== renderToken) return;
-          const page = index + 2;
-          const phone = makePhone(page, totalSlides, stat.label);
-          stat.draw(phone.canvas.getContext("2d"), images, theme, page, totalSlides);
-          els.strip.appendChild(phone.wrap);
-          showSlide(keepIndex, true);
-        });
-      });
-    });
+    let pageNum = 2;
     pages.forEach(function (pageBooks, index) {
+      const coverPage = pageNum;
+      pageNum += 1;
       chain = chain.then(function () {
         if (token !== renderToken) return;
         return Promise.all(
@@ -1439,9 +1433,26 @@
           })
         ).then(function (images) {
           if (token !== renderToken) return;
-          const page = 2 + stats.length + index;
-          const phone = makePhone(page, totalSlides, "Covers " + (index + 1));
-          drawCoverSlide(phone.canvas.getContext("2d"), images, packGrid(pageBooks.length), theme, page, totalSlides);
+          const phone = makePhone(coverPage, totalSlides, "Covers " + (index + 1));
+          drawCoverSlide(phone.canvas.getContext("2d"), images, packGrid(pageBooks.length), theme, coverPage, totalSlides);
+          els.strip.appendChild(phone.wrap);
+          showSlide(keepIndex, true);
+        });
+      });
+    });
+    stats.forEach(function (stat) {
+      const statPage = pageNum;
+      pageNum += 1;
+      chain = chain.then(function () {
+        if (token !== renderToken) return;
+        return Promise.all(
+          (stat.books || []).map(function (book) {
+            return loadCoverImage(book);
+          })
+        ).then(function (images) {
+          if (token !== renderToken) return;
+          const phone = makePhone(statPage, totalSlides, stat.label);
+          stat.draw(phone.canvas.getContext("2d"), images, theme, statPage, totalSlides);
           els.strip.appendChild(phone.wrap);
           showSlide(keepIndex, true);
         });
@@ -1452,23 +1463,24 @@
   }
 
   function currentTheme() {
-    const preset = THEMES[els.theme.value] || THEMES.parchment;
-    const custom = els.theme.value === "custom";
-    const bg = custom ? els.colorBg.value : preset.bg;
-    const accent = custom ? els.colorAccent.value : preset.accent;
+    const preset = state.bgPhoto ? THEMES.midnight : THEMES.blush;
+    const bg = state.bgPhoto ? preset.bg : (els.solidColor ? els.solidColor.value : preset.bg);
     const ink = els.textColor ? els.textColor.value : preset.ink;
     return {
       bg: bg,
       ink: ink,
-      accent: accent,
+      accent: els.accentColor ? els.accentColor.value : preset.accent,
       muted: mixHex(ink, bg, 0.42),
-      font: els.fontFamily ? els.fontFamily.value : "Cormorant Garamond",
-      size: els.textSize ? Number(els.textSize.value) : 1,
+      font: els.fontFamily ? els.fontFamily.value : "Bebas Neue",
+      size: els.textSize ? Number(els.textSize.value) : 1.22,
     };
   }
 
   function fontTitle(theme, px) {
-    return "italic " + Math.round(px * (theme.size || 1)) + "px '" + theme.font + "', Georgia, serif";
+    const display = theme.font === "Bebas Neue" || theme.font === "Outfit";
+    const style = display ? "" : "italic ";
+    const fallback = display ? "Outfit, sans-serif" : "Georgia, serif";
+    return style + Math.round(px * (theme.size || 1)) + "px '" + theme.font + "', " + fallback;
   }
 
   function fontUi(theme, px, weight) {
@@ -1481,17 +1493,6 @@
     return document.fonts.load(fontTitle(theme, 80)).catch(function () {
       return null;
     });
-  }
-
-  function syncCustomColors() {
-    const custom = els.theme.value === "custom";
-    els.customColors.hidden = !custom;
-    if (!custom) return;
-    if (els.colorBg.dataset.ready === "1") return;
-    const from = THEMES.parchment;
-    els.colorBg.value = from.bg;
-    els.colorAccent.value = from.accent;
-    els.colorBg.dataset.ready = "1";
   }
 
   function mixHex(a, b, t) {
@@ -1532,7 +1533,10 @@
       btn.className = "bg-swatch" + (photo.url ? "" : " solid") + (photo.id === "solid" ? " selected" : "");
       btn.title = photo.credit;
       if (photo.url) btn.style.backgroundImage = "url('" + photo.url.replace("w=1080&h=1920", "w=180&h=320") + "')";
-      else btn.textContent = "Solid";
+      else {
+        btn.textContent = "Solid";
+        btn.style.backgroundColor = els.solidColor ? els.solidColor.value : THEMES.blush.bg;
+      }
       btn.addEventListener("click", function () {
         state.bgPhoto = photo.url ? photo : null;
         state.bgImage = null;
@@ -1542,10 +1546,25 @@
         els.bgCredit.innerHTML = photo.creditUrl
           ? photo.credit.replace("Unsplash", '<a href="' + photo.creditUrl + '" target="_blank" rel="noreferrer">Unsplash</a>')
           : photo.credit;
+        if (els.textColor && els.textColor.dataset.touched !== "1") {
+          els.textColor.value = photo.url ? THEMES.midnight.ink : THEMES.blush.ink;
+        }
+        syncBgColorVisibility();
         renderStory();
       });
       els.bgPicks.appendChild(btn);
     });
+    syncBgColorVisibility();
+  }
+
+  function syncBgColorVisibility() {
+    if (!els.bgColorLabel) return;
+    els.bgColorLabel.hidden = !!state.bgPhoto;
+  }
+
+  function syncSolidSwatch() {
+    const solidBtn = els.bgPicks.querySelector(".bg-swatch.solid");
+    if (solidBtn && els.solidColor) solidBtn.style.backgroundColor = els.solidColor.value;
   }
 
   function loadBackground() {
@@ -1809,6 +1828,108 @@
     ctx.font = fontUi(theme, 28);
     const detail = detailFn ? detailFn(book) : book.pages + " pages";
     ctx.fillText(detail, x + w / 2, y + h + 140);
+  }
+
+  function pieSliceColors(theme, count) {
+    const light = mixHex(theme.bg, "#ffffff", 0.35);
+    const palette = [
+      theme.accent,
+      mixHex(theme.accent, theme.ink, 0.35),
+      mixHex(theme.ink, theme.accent, 0.45),
+      mixHex(theme.accent, light, 0.4),
+      mixHex(theme.ink, light, 0.55),
+      mixHex(theme.accent, theme.ink, 0.7),
+    ];
+    const colors = [];
+    for (let i = 0; i < count; i += 1) colors.push(palette[i % palette.length]);
+    return colors;
+  }
+
+  function drawPieSlide(ctx, headline, items, theme, page, total) {
+    paintBase(ctx, theme, 7);
+    ctx.textAlign = "center";
+    ctx.fillStyle = theme.accent;
+    ctx.font = fontUi(theme, 22, "500");
+    ctx.fillText("THE BREAKDOWN", STORY.width / 2, 220);
+    ctx.fillStyle = theme.ink;
+    ctx.font = fontTitle(theme, 76);
+    ctx.fillText(headline, STORY.width / 2, 320);
+
+    const sum = items.reduce(function (n, item) {
+      return n + item.count;
+    }, 0) || 1;
+    const colors = pieSliceColors(theme, items.length);
+    const cx = STORY.width / 2;
+    const cy = 620;
+    const radius = 240;
+    let angle = -Math.PI / 2;
+    items.forEach(function (item, i) {
+      const slice = (item.count / sum) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, radius, angle, angle + slice);
+      ctx.closePath();
+      ctx.fillStyle = colors[i];
+      ctx.fill();
+      ctx.strokeStyle = theme.bg;
+      ctx.lineWidth = 10;
+      ctx.stroke();
+      angle += slice;
+    });
+
+    const rows = [];
+    let remaining = items.length;
+    while (remaining > 3) {
+      rows.push(2);
+      remaining -= 2;
+    }
+    if (remaining === 3) {
+      rows.push(2);
+      rows.push(1);
+    } else if (remaining === 2) {
+      if (rows.length) {
+        rows.push(1);
+        rows.push(1);
+      } else rows.push(2);
+    } else if (remaining === 1) rows.push(1);
+
+    const gap = 64;
+    const rowH = 168;
+    const namePx = 52;
+    const metaPx = 28;
+    let index = 0;
+    let y = 940;
+    rows.forEach(function (count) {
+      const cellW = count === 1 ? 520 : Math.min(440, Math.floor((960 - gap) / 2));
+      const rowW = count * cellW + gap * (count - 1);
+      const startX = (STORY.width - rowW) / 2;
+      for (let c = 0; c < count; c += 1) {
+        const item = items[index];
+        const color = colors[index];
+        index += 1;
+        const x = startX + c * (cellW + gap) + cellW / 2;
+        roundRect(ctx, x - 18, y, 36, 36, 10);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.textAlign = "center";
+        ctx.fillStyle = theme.ink;
+        let px = namePx;
+        ctx.font = fontTitle(theme, px);
+        const maxNameW = cellW - 12;
+        while (px > 36 && ctx.measureText(item.name).width > maxNameW) {
+          px -= 2;
+          ctx.font = fontTitle(theme, px);
+        }
+        ctx.fillText(item.name, x, y + 88);
+        ctx.fillStyle = theme.muted;
+        ctx.font = fontTitle(theme, metaPx);
+        const pct = Math.round((item.count / sum) * 100);
+        const countLabel = item.count === 1 ? "1 book" : item.count + " books";
+        ctx.fillText(countLabel + "  ·  " + pct + "%", x, y + 132);
+      }
+      y += rowH;
+    });
+    drawPageMark(ctx, page, total, theme);
   }
 
   function drawBarsSlide(ctx, headline, items, theme, page, total) {
