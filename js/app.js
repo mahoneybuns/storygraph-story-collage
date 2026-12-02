@@ -219,7 +219,10 @@
     });
   }
   if (els.accentColor) {
-    els.accentColor.addEventListener("input", rerenderSoon);
+    els.accentColor.addEventListener("input", function () {
+      els.accentColor.dataset.touched = "1";
+      rerenderSoon();
+    });
   }
   if (els.bgOpacity) {
     els.bgOpacity.addEventListener("input", rerenderSoon);
@@ -1925,6 +1928,9 @@
     }
     if (els.textColor && els.textColor.dataset.touched !== "1") {
       els.textColor.value = state.bgPhoto ? THEMES.midnight.ink : THEMES.blush.ink;
+    }
+    if (els.accentColor && els.accentColor.dataset.touched !== "1") {
+      els.accentColor.value = state.bgPhoto ? "#f5cc00" : THEMES.blush.accent;
     }
     syncBgColorVisibility();
     renderStory();
