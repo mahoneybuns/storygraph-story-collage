@@ -50,9 +50,9 @@
     { id: "solid", label: "Solid", url: "", credit: "Solid color (no photo)." },
     {
       id: "library",
-      url: "https://images.unsplash.com/photo-1524995997946-a1c2e315a42f?auto=format&fit=crop&w=1080&h=1920&q=80",
-      credit: "Photo by Jaredd Craig on Unsplash",
-      creditUrl: "https://unsplash.com/photos/a1c2e315a42f",
+      url: "https://images.unsplash.com/photo-1605530361220-9553c71a0ec1?auto=format&fit=crop&w=1080&h=1920&q=80",
+      credit: "Photo by Daniel J. Schwarz on Unsplash",
+      creditUrl: "https://unsplash.com/photos/brown-trees-on-snow-covered-ground-during-daytime-JUKqr-nhjzw",
     },
     {
       id: "stacks",
@@ -62,15 +62,15 @@
     },
     {
       id: "old-books",
-      url: "https://images.unsplash.com/photo-1481627834876-b7833e8f5570?auto=format&fit=crop&w=1080&h=1920&q=80",
-      credit: "Photo by Alfons Morales on Unsplash",
-      creditUrl: "https://unsplash.com/photos/b7833e8f5570",
+      url: "https://images.unsplash.com/photo-1610116306796-6fea9f4fae38?auto=format&fit=crop&w=1080&h=1920&q=80",
+      credit: "Photo by Gülfer ERGİN on Unsplash",
+      creditUrl: "https://unsplash.com/photos/pile-of-open-paperback-books-LUGuCtvlk1Q",
     },
     {
       id: "bookstore",
-      url: "https://images.unsplash.com/photo-1512820790803-83ca734da794?auto=format&fit=crop&w=1080&h=1920&q=80",
-      credit: "Photo by Kimberly Farmer on Unsplash",
-      creditUrl: "https://unsplash.com/photos/83ca734da794",
+      url: "https://images.unsplash.com/photo-1561316441-2ab442340b55?auto=format&fit=crop&w=1080&h=1920&q=80",
+      credit: "Photo by Olesia Bahrii on Unsplash",
+      creditUrl: "https://unsplash.com/photos/white-and-brown-bed-comforter-O26_pLuR0Is",
     },
     {
       id: "pages",
@@ -98,9 +98,9 @@
     },
     {
       id: "flowers",
-      url: "https://images.unsplash.com/photo-1490750967868-88aa4486c946?auto=format&fit=crop&w=1080&h=1920&q=80",
-      credit: "Photo by Sergey Shmidt on Unsplash",
-      creditUrl: "https://unsplash.com/photos/88aa4486c946",
+      url: "https://images.unsplash.com/photo-1602874801007-bd458bb1b8b6?auto=format&fit=crop&w=1080&h=1920&q=80",
+      credit: "Photo by Joyce G on Unsplash",
+      creditUrl: "https://unsplash.com/photos/white-candle-on-clear-glass-holder-K_qZdxtsyrs",
     },
     {
       id: "coffee",
@@ -116,7 +116,7 @@
     },
   ];
   const coverCache = new Map();
-  const COVER_CACHE_VER = "v5";
+  const COVER_CACHE_VER = "v6";
 
   els.file.addEventListener("change", () => {
     const file = els.file.files && els.file.files[0];
@@ -765,20 +765,34 @@
   }
 
   function scoreCover(url) {
+    return loadScoreImage(proxiedCover(url)).then(function (image) {
+      if (image) return { url: url, score: coverScore(image, url) };
+      return loadScoreImage(url).then(function (fallback) {
+        return { url: url, score: fallback ? coverScore(fallback, url) : -120 };
+      });
+    });
+  }
+
+  function loadScoreImage(src) {
     return new Promise(function (resolve) {
+      if (!src) {
+        resolve(null);
+        return;
+      }
       const image = new Image();
       const timer = window.setTimeout(function () {
-        resolve({ url: url, score: -999 });
-      }, 4000);
+        resolve(null);
+      }, 6000);
+      image.crossOrigin = "anonymous";
       image.onload = function () {
         window.clearTimeout(timer);
-        resolve({ url: url, score: coverScore(image, url) });
+        resolve(image);
       };
       image.onerror = function () {
         window.clearTimeout(timer);
-        resolve({ url: url, score: -120 });
+        resolve(null);
       };
-      image.src = url;
+      image.src = src;
     });
   }
 
@@ -792,32 +806,48 @@
     if (aspect < 0.5) score -= 50;
     if (minSide < 300) score -= 90;
     if (height < 450) score -= 70;
-    if (/ssl-images-amazon\.com|images-na\.ssl-images-amazon/.test(url)) score += 28;
+    if (/ssl-images-amazon\.com|images-na\.ssl-images-amazon/.test(url)) score += 6;
     if (/openlibrary\.org/.test(url)) score += 12;
     if (/zoom=0/.test(url)) score += 8;
     if (/zoom=1|zoom=2|thumbnail|smallThumbnail/.test(url)) score -= 80;
     try {
+      const size = 48;
       const canvas = document.createElement("canvas");
-      canvas.width = 32;
-      canvas.height = 32;
+      canvas.width = size;
+      canvas.height = size;
       const ctx = canvas.getContext("2d");
-      ctx.drawImage(image, 0, 0, 32, 32);
-      const data = ctx.getImageData(0, 0, 32, 32).data;
+      ctx.drawImage(image, 0, 0, size, size);
+      const data = ctx.getImageData(0, 0, size, size).data;
       let edge = 0;
-      let n = 0;
-      function lum(x, y) {
-        const i = (y * 32 + x) * 4;
-        return (data[i] + data[i + 1] + data[i + 2]) / 3;
+      let edgeN = 0;
+      let sum = 0;
+      let sum2 = 0;
+      let pale = 0;
+      const n = size * size;
+      for (let y = 0; y < size; y += 1) {
+        for (let x = 0; x < size; x += 1) {
+          const i = (y * size + x) * 4;
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          const lum = (r + g + b) / 3;
+          const sat = Math.max(r, g, b) - Math.min(r, g, b);
+          sum += lum;
+          sum2 += lum * lum;
+          if (lum > 215 && sat < 45) pale += 1;
+          if (x === 0 || y === 0 || x === size - 1 || y === size - 1) {
+            edge += lum;
+            edgeN += 1;
+          }
+        }
       }
-      for (let x = 0; x < 32; x += 1) {
-        edge += lum(x, 0) + lum(x, 31);
-        n += 2;
+      const mean = sum / n;
+      const stdev = Math.sqrt(Math.max(0, sum2 / n - mean * mean));
+      const paleRatio = pale / n;
+      if (edgeN && edge / edgeN > 200) score -= 80;
+      if (paleRatio > 0.7 || (paleRatio > 0.55 && stdev < 32) || (mean > 228 && stdev < 28)) {
+        score -= 160;
       }
-      for (let y = 1; y < 31; y += 1) {
-        edge += lum(0, y) + lum(31, y);
-        n += 2;
-      }
-      if (edge / n > 200) score -= 80;
     } catch (error) {}
     return score;
   }
@@ -932,9 +962,21 @@
   }
 
   function openLibrarySearch(book) {
+    const author = firstAuthor(book.authors);
+    const last = author.split(/\s+/).filter(Boolean).pop() || "";
+    return openLibraryQuery(book.title, author).then(function (result) {
+      if (result && result.covers && result.covers.length) return result;
+      if (last && last.toLowerCase() !== author.toLowerCase()) {
+        return openLibraryQuery(book.title, last);
+      }
+      return result || {};
+    });
+  }
+
+  function openLibraryQuery(title, author) {
     const params = new URLSearchParams({
-      title: book.title,
-      author: firstAuthor(book.authors),
+      title: title,
+      author: author,
       language: "eng",
       limit: "8",
     });
@@ -944,10 +986,16 @@
         return response.json();
       })
       .then(function (data) {
+        const want = String(title || "")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, " ")
+          .trim();
         const docs = ((data && data.docs) || [])
           .filter(function (doc) {
             const hay = ((doc.title || "") + " " + (doc.subtitle || "")).toLowerCase();
             if (/audiobook|audible/.test(hay)) return false;
+            const got = hay.replace(/[^a-z0-9]+/g, " ").trim();
+            if (want && got.indexOf(want.slice(0, 24)) === -1) return false;
             const width = doc.cover_width || 0;
             const height = doc.cover_height || 0;
             if (height && height < 400) return false;
@@ -998,33 +1046,44 @@
     return 12;
   }
 
-  function packGrid(count, minCellH) {
-    const pad = 32;
-    const bottom = 56;
-    const gap = count && count <= 9 ? 18 : 12;
+  function packGrid(count, minCellH, bounds) {
+    const pad = bounds && bounds.pad != null ? bounds.pad : 32;
+    const bottom = bounds && bounds.bottom != null ? bounds.bottom : 56;
+    const top = bounds && bounds.top != null ? bounds.top : pad;
+    const gap = count && count <= 9 ? 22 : 12;
     const areaW = STORY.width - pad * 2;
-    const areaH = STORY.height - pad - bottom;
+    const areaH = Math.max(200, STORY.height - top - bottom);
     const ratio = coverAspect();
-    const target = count || 12;
+    const target = Math.max(count || 12, 1);
     let best = null;
     for (let cols = 1; cols <= 6; cols += 1) {
-      for (let rows = 1; rows <= 7; rows += 1) {
+      for (let rows = 1; rows <= 8; rows += 1) {
         const slots = cols * rows;
         if (slots < target) continue;
+        if (slots - target >= cols) continue;
         const maxW = (areaW - gap * (cols - 1)) / cols;
         const maxH = (areaH - gap * (rows - 1)) / rows;
         const cellW = Math.min(maxW, maxH * ratio);
         const cellH = cellW / ratio;
         if (minCellH && cellH < minCellH) continue;
+        if (cellW < 90) continue;
         const gridW = cols * cellW + (cols - 1) * gap;
         const gridH = rows * cellH + (rows - 1) * gap;
         const leftover = slots - target;
-        const fill = (gridW * gridH) / (areaW * areaH);
+        const lastRowCount = target % cols || cols;
+        const widthFill = gridW / areaW;
+        const heightFill = gridH / areaH;
+        const areaFill = (gridW * gridH) / (areaW * areaH);
+        const towerPenalty = cols === 1 && target > 2 ? 22 : 0;
+        const orphanPenalty = lastRowCount === 1 && cols > 2 && target > 3 ? 5 : 0;
         const score =
-          fill * 40 +
-          (slots === target ? 25 : 0) -
-          leftover * 6 +
-          (count ? 0 : slots);
+          areaFill * 42 +
+          widthFill * 32 +
+          heightFill * 10 +
+          (leftover === 0 ? 8 : 0) -
+          leftover * 2.2 -
+          towerPenalty -
+          orphanPenalty;
         if (!best || score > best.score) {
           best = {
             cols: cols,
@@ -1033,10 +1092,11 @@
             cellH: cellH,
             gap: gap,
             pad: pad,
+            top: top,
             bottom: bottom,
             perPage: count || slots,
             originX: pad + (areaW - gridW) / 2,
-            originY: pad + (areaH - gridH) / 2,
+            originY: top + (areaH - gridH) / 2,
             score: score,
           };
         }
@@ -1050,12 +1110,29 @@
         cellH: 360,
         gap: gap,
         pad: pad,
+        top: top,
         bottom: bottom,
         perPage: count || 12,
         originX: pad,
-        originY: pad,
+        originY: top,
       }
     );
+  }
+
+  function coverCellOrigin(index, count, grid) {
+    const cols = grid.cols;
+    const row = Math.floor(index / cols);
+    const col = index % cols;
+    const rowsUsed = Math.ceil(count / cols);
+    const lastCount = count - (rowsUsed - 1) * cols;
+    const itemsInRow = row === rowsUsed - 1 ? lastCount : cols;
+    const rowW = itemsInRow * grid.cellW + Math.max(0, itemsInRow - 1) * grid.gap;
+    const fullW = cols * grid.cellW + Math.max(0, cols - 1) * grid.gap;
+    const offsetX = (fullW - rowW) / 2;
+    return {
+      x: grid.originX + offsetX + col * (grid.cellW + grid.gap),
+      y: grid.originY + row * (grid.cellH + grid.gap),
+    };
   }
 
   function chunkBooks(books, size) {
@@ -1655,21 +1732,11 @@
     ctx.fillStyle = theme.muted;
     ctx.font = fontUi(theme, 28);
     ctx.fillText(totalFive === 1 ? "1 perfect rating" : totalFive + " books you rated 4.75+", STORY.width / 2, 370);
-    const grid = packGrid(Math.max(images.length, 1));
-    const areaH = STORY.height - 430 - grid.bottom;
-    const ratio = coverAspect();
-    const maxW = (STORY.width - grid.pad * 2 - grid.gap * (grid.cols - 1)) / grid.cols;
-    const maxH = (areaH - grid.gap * (grid.rows - 1)) / grid.rows;
-    grid.cellW = Math.min(maxW, maxH * ratio);
-    grid.cellH = grid.cellW / ratio;
-    const gridW = grid.cols * grid.cellW + (grid.cols - 1) * grid.gap;
-    grid.originX = (STORY.width - gridW) / 2;
-    grid.originY = 430;
+    const grid = packGrid(Math.max(images.length, 1), 0, { top: 420, bottom: 70, pad: 48 });
     images.forEach(function (entry, i) {
-      const col = i % grid.cols;
-      const row = Math.floor(i / grid.cols);
-      if (row >= grid.rows) return;
-      drawCover(ctx, entry, grid.originX + col * (grid.cellW + grid.gap), grid.originY + row * (grid.cellH + grid.gap), grid.cellW, grid.cellH, theme);
+      if (i >= images.length) return;
+      const pos = coverCellOrigin(i, images.length, grid);
+      drawCover(ctx, entry, pos.x, pos.y, grid.cellW, grid.cellH, theme);
     });
     drawPageMark(ctx, page, total, theme);
   }
@@ -1793,17 +1860,9 @@
 
   function drawCoverSlide(ctx, images, grid, theme, page, total) {
     paintBase(ctx, theme, page);
-    const cols = grid.cols;
-    const gap = grid.gap;
-    const cellW = grid.cellW;
-    const cellH = grid.cellH;
-    const originX = grid.originX;
-    const originY = grid.originY;
     images.forEach(function (entry, i) {
-      const col = i % cols;
-      const row = Math.floor(i / cols);
-      if (row >= grid.rows) return;
-      drawCover(ctx, entry, originX + col * (cellW + gap), originY + row * (cellH + gap), cellW, cellH, theme);
+      const pos = coverCellOrigin(i, images.length, grid);
+      drawCover(ctx, entry, pos.x, pos.y, grid.cellW, grid.cellH, theme);
     });
     drawPageMark(ctx, page, total, theme);
   }
