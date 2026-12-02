@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>StoryGraph cover collages</title>
+    <title>Year End Reading Collages</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -15,11 +15,10 @@
   <body>
     <div class="page">
       <header class="hero">
-        <p class="eyebrow">StoryGraph → Instagram</p>
-        <h1>Cover collages for your reading stories</h1>
+        <h1>Year End Reading Collages</h1>
         <p class="lede">
-          Import a StoryGraph or Goodreads CSV. The first story is a title card;
-          stats adapt to the source, then covers fill as many stories as you need.
+          Import a StoryGraph or Goodreads CSV. The first slide is a title card;
+          stats adapt to the source, then covers fill as many frames as you need.
         </p>
       </header>
 
@@ -117,6 +116,13 @@
               </select>
             </label>
             <label>
+              Size
+              <select id="ig-format">
+                <option value="story" selected>Instagram Story (1080×1920)</option>
+                <option value="post">Instagram Post (1080×1080)</option>
+              </select>
+            </label>
+            <label>
               Font
               <select id="font-family">
                 <option value="Cormorant Garamond">Cormorant Garamond</option>
@@ -154,13 +160,18 @@
               Photo opacity
               <input id="bg-opacity" type="range" min="0" max="100" value="55" />
             </label>
+            <label class="check-label" id="bg-blur-label" hidden>
+              <input id="bg-blur" type="checkbox" />
+              Blur photo
+            </label>
             <label class="check-label">
               <input id="include-stats" type="checkbox" checked />
               Stat stories
             </label>
             <button type="button" class="btn btn-primary" id="download-btn">Download all stories</button>
           </div>
-          <p class="field-label">Background photo · Unsplash</p>
+          <p class="field-label">Background photo</p>
+          <input id="bg-upload" class="file-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif" />
           <div class="bg-picks" id="bg-picks"></div>
           <p class="hint" id="bg-credit">Solid color (no photo).</p>
           <p class="hint" id="slide-summary"></p>

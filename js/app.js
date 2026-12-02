@@ -1,5 +1,14 @@
 (function () {
   const STORY = { width: 1080, height: 1920 };
+
+  function vy(px) {
+    return Math.round((px * STORY.height) / 1920);
+  }
+
+  function syncCanvasFormat() {
+    STORY.height = els.igFormat && els.igFormat.value === "post" ? 1080 : 1920;
+    if (els.viewport) els.viewport.classList.toggle("is-post", STORY.height === 1080);
+  }
   const THEMES = {
     parchment: { bg: "#f3e6d4", ink: "#2b1c16", muted: "#7a5c4d", accent: "#8f2d2a" },
     midnight: { bg: "#151a24", ink: "#f4efe6", muted: "#b7c0ce", accent: "#d4b483" },
@@ -19,6 +28,7 @@
     readStatus: document.getElementById("status-filter"),
     sort: document.getElementById("sort-filter"),
     perPage: document.getElementById("per-page"),
+    igFormat: document.getElementById("ig-format"),
     includeStats: document.getElementById("include-stats"),
     grid: document.getElementById("book-grid"),
     counts: document.getElementById("counts"),
@@ -32,7 +42,10 @@
     bgColorLabel: document.getElementById("bg-color-label"),
     accentColor: document.getElementById("accent-color"),
     bgOpacity: document.getElementById("bg-opacity"),
+    bgBlur: document.getElementById("bg-blur"),
+    bgBlurLabel: document.getElementById("bg-blur-label"),
     bgPicks: document.getElementById("bg-picks"),
+    bgUpload: document.getElementById("bg-upload"),
     bgCredit: document.getElementById("bg-credit"),
     download: document.getElementById("download-btn"),
     strip: document.getElementById("story-strip"),
@@ -43,7 +56,16 @@
     slideCaption: document.getElementById("slide-caption"),
   };
 
-  const state = { books: [], selectedIds: [], slideIndex: 0, bgPhoto: null, bgImage: null, source: "storygraph" };
+  const state = {
+    books: [],
+    selectedIds: [],
+    slideIndex: 0,
+    bgPhoto: null,
+    bgImage: null,
+    customBgUrl: null,
+    customBgPhoto: null,
+    source: "storygraph",
+  };
 
   const UNSPLASH_PHOTOS = [
     { id: "solid", label: "Solid", url: "", credit: "Solid color (no photo)." },
@@ -115,7 +137,26 @@
     },
   ];
   const coverCache = new Map();
-  const COVER_CACHE_VER = "v6";
+  const COVER_CACHE_VER = "v14";
+  const COVER_STORE = "sg-cover-cache-" + COVER_CACHE_VER;
+  let skipGoogle = false;
+
+  try {
+    const saved = JSON.parse(localStorage.getItem(COVER_STORE) || "{}");
+    Object.keys(saved).forEach(function (key) {
+      coverCache.set(key, saved[key]);
+    });
+  } catch (error) {}
+
+  function persistCoverCache() {
+    try {
+      const dump = {};
+      coverCache.forEach(function (value, key) {
+        dump[key] = value;
+      });
+      localStorage.setItem(COVER_STORE, JSON.stringify(dump));
+    } catch (error) {}
+  }
 
   els.file.addEventListener("change", () => {
     const file = els.file.files && els.file.files[0];
@@ -159,7 +200,7 @@
     el.addEventListener("change", function () {
       maybeAutotitle();
       addVisible();
-      loadCovers(visibleBooks());
+      loadCovers(visibleBooks(), true);
     });
   });
   els.sort.addEventListener("change", function () {
@@ -188,9 +229,18 @@
   if (els.bgOpacity) {
     els.bgOpacity.addEventListener("input", rerenderSoon);
   }
+  if (els.bgBlur) {
+    els.bgBlur.addEventListener("change", renderStory);
+  }
   [els.fontFamily, els.textSize].forEach(function (el) {
     el.addEventListener("change", renderStory);
   });
+  if (els.igFormat) {
+    els.igFormat.addEventListener("change", function () {
+      syncCanvasFormat();
+      renderStory();
+    });
+  }
   els.title.addEventListener("input", debounce(renderStory, 250));
   els.title.addEventListener("focus", function () {
     els.title.dataset.touched = "1";
@@ -241,13 +291,15 @@
       state.selectedIds = [];
       state.slideIndex = 0;
       if (!state.books.length) throw new Error("No books found in that file.");
+      coverWork.queue = [];
+      coverWork.cursor = 0;
       fillYearFilter();
       maybeAutotitle();
       els.workspace.hidden = false;
       addVisible();
       const sourceLabel = state.source === "goodreads" ? "Goodreads" : "StoryGraph";
       setStatus("Loaded " + state.books.length + " books from " + sourceLabel + " (" + label + "). Covers fill in across as many stories as needed.");
-      loadCovers(visibleBooks());
+      loadCovers(state.books);
     } catch (error) {
       setStatus(error.message);
     }
@@ -287,6 +339,7 @@
       title: title,
       authors: "",
       isbn: "",
+      asin: "",
       status: "",
       lastRead: null,
       dateAdded: null,
@@ -316,6 +369,7 @@
     const addedI = findCol(header, "date added");
     const ratingI = findCol(header, "star rating", "rating");
     const moodsI = findCol(header, "moods");
+    const genresI = findCol(header, "genres", "genre");
     const paceI = findCol(header, "pace");
     const formatI = findCol(header, "format");
     const tagsI = findCol(header, "tags");
@@ -335,7 +389,9 @@
         const rating = parseFloat(ratingText);
         const book = emptyBook(i, title);
         book.authors = get(row, authorsI);
-        book.isbn = normalizeIsbn(get(row, isbnI));
+        const uid = get(row, isbnI);
+        book.isbn = normalizeIsbn(uid);
+        book.asin = normalizeAsin(uid);
         book.status = normalizeStatus(get(row, statusI));
         book.lastRead = finished;
         book.dateAdded = added;
@@ -344,6 +400,7 @@
         book.rating = ratingText;
         book.ratingValue = isNaN(rating) || rating === 0 ? null : rating;
         book.moods = splitList(get(row, moodsI));
+        book.genres = splitList(get(row, genresI));
         book.pace = get(row, paceI);
         book.format = get(row, formatI);
         book.tags = splitList(get(row, tagsI));
@@ -393,7 +450,10 @@
         });
         const book = emptyBook(i, title);
         book.authors = extra ? author + ", " + extra : author;
-        book.isbn = normalizeIsbn(cleanGoodreadsIsbn(get(row, isbn13I))) || normalizeIsbn(cleanGoodreadsIsbn(get(row, isbnI)));
+        const isbn13 = cleanGoodreadsIsbn(get(row, isbn13I));
+        const isbn10 = cleanGoodreadsIsbn(get(row, isbnI));
+        book.isbn = normalizeIsbn(isbn13) || normalizeIsbn(isbn10);
+        book.asin = normalizeAsin(isbn13) || normalizeAsin(isbn10);
         book.status = normalizeStatus(get(row, shelfI) || "read");
         book.lastRead = finished;
         book.dateAdded = added;
@@ -471,9 +531,19 @@
   }
 
   function normalizeIsbn(value) {
-    const compact = value.replace(/-/g, "").replace(/ /g, "");
-    if (/^\d{13}$/.test(compact)) return compact;
-    if (/^\d{9}[\dXx]$/.test(compact)) return compact.toUpperCase();
+    const compact = String(value || "").replace(/[^0-9Xx]/g, "").toUpperCase();
+    if (/^97[89]\d{10}$/.test(compact)) return compact;
+    if (compact.length > 13) {
+      const last13 = compact.slice(-13);
+      if (/^97[89]\d{10}$/.test(last13)) return last13;
+    }
+    if (/^\d{9}[\dX]$/.test(compact)) return compact;
+    return "";
+  }
+
+  function normalizeAsin(value) {
+    const raw = String(value || "").trim().toUpperCase();
+    if (/^B0[A-Z0-9]{8}$/.test(raw)) return raw;
     return "";
   }
 
@@ -627,12 +697,23 @@
       card.className = "book-card" + (state.selectedIds.indexOf(book.id) !== -1 ? " selected" : "");
       card.innerHTML =
         '<div class="cover">' +
-        (book.coverUrl ? '<img alt="" src="' + book.coverUrl + '">' : "looking up cover") +
+        (book.coverUrl ? '<img alt="" src="' + libraryCoverSrc(book.coverUrl) + '">' : "looking up cover") +
         "</div><div class=\"meta\"><div class=\"title\">" +
         escapeHtml(book.title) +
         '</div><div class="author">' +
         escapeHtml(book.authors) +
         "</div></div>";
+      const coverImg = card.querySelector("img");
+      if (coverImg) {
+        coverImg.addEventListener("error", function () {
+          if (book.coverRetry) return;
+          book.coverRetry = true;
+          fillCoverFromSearch(book).then(function () {
+            renderLibrary();
+            renderStory();
+          });
+        });
+      }
       card.addEventListener("click", function () {
         toggleBook(book.id);
       });
@@ -657,68 +738,211 @@
     renderStory();
   }
 
-  function loadCovers(books) {
-    const queue = books.filter(function (book) {
-      return !book.metaLoaded;
+  const coverWork = { queue: [], cursor: 0, inflight: 0 };
+
+  function coverYearRank(book) {
+    const now = new Date().getFullYear();
+    if (book.year === now) return 0;
+    if (book.year) return 1;
+    return 2;
+  }
+
+  function sortCoverQueue(books) {
+    return books.slice().sort(function (a, b) {
+      const rank = coverYearRank(a) - coverYearRank(b);
+      if (rank) return rank;
+      return (b.year || 0) - (a.year || 0);
     });
-    let i = 0;
-    function nextBatch() {
-      if (i >= queue.length) return;
-      const batch = queue.slice(i, i + 4);
-      i += 4;
-      Promise.all(
-        batch.map(function (book) {
-          return resolveCover(book);
-        })
-      ).then(function () {
-        renderLibrary();
-        renderStory();
-        nextBatch();
-      });
+  }
+
+  function loadCovers(books, preferFront) {
+    const incoming = books.filter(function (book) {
+      return !book.metaLoaded && !book.coverLoading;
+    });
+    const pending = coverWork.queue.slice(coverWork.cursor);
+    const incomingIds = {};
+    incoming.forEach(function (book) {
+      incomingIds[book.id] = true;
+    });
+    const rest = pending.filter(function (book) {
+      return !incomingIds[book.id];
+    });
+    const next = preferFront
+      ? sortCoverQueue(incoming).concat(rest)
+      : sortCoverQueue(incoming.concat(rest));
+    coverWork.queue = coverWork.queue.slice(0, coverWork.cursor).concat(next);
+    pumpCovers();
+  }
+
+  function pumpCovers() {
+    const limit = 12;
+    while (coverWork.inflight < limit && coverWork.cursor < coverWork.queue.length) {
+      const book = coverWork.queue[coverWork.cursor];
+      coverWork.cursor += 1;
+      if (book.metaLoaded || book.coverLoading) continue;
+      book.coverLoading = true;
+      coverWork.inflight += 1;
+      resolveCover(book).then(coverFinished, coverFinished);
     }
-    nextBatch();
+  }
+
+  function coverFinished() {
+    coverWork.inflight -= 1;
+    renderLibrary();
+    renderStory();
+    pumpCovers();
+  }
+
+  function coverCacheKey(book) {
+    return COVER_CACHE_VER + ":" + (book.isbn || book.asin || book.title + "|" + book.authors);
+  }
+
+  function rememberCover(book) {
+    coverCache.set(coverCacheKey(book), {
+      url: book.coverUrl,
+      pages: book.pages,
+      genres: book.genres || [],
+    });
+    persistCoverCache();
+  }
+
+  function enrichInBackground(book) {
+    openLibrarySearch(book).then(function (openLib) {
+      applyVolume(book, openLib);
+      if (openLib.cover) book.coverUrl = openLib.cover;
+      rememberCover(book);
+      renderLibrary();
+      renderStory();
+    });
   }
 
   function resolveCover(book) {
-    const key = COVER_CACHE_VER + ":" + (book.isbn || book.title + "|" + book.authors);
-    if (coverCache.has(key)) {
+    const key = coverCacheKey(book);
+    if (coverCache.has(key) && coverCache.get(key).url) {
       applyCachedMeta(book, coverCache.get(key));
+      if (!book.genres || !book.genres.length) enrichInBackground(book);
       return Promise.resolve(book.coverUrl);
     }
-    const query = book.isbn
-      ? "isbn:" + book.isbn
-      : 'intitle:"' + book.title.replace(/"/g, "") + '"+inauthor:"' + firstAuthor(book.authors).replace(/"/g, "") + '"';
-    return Promise.all([fetchGoogleVolume(query + " -audiobook -audible"), openLibrarySearch(book)])
-      .then(function (results) {
-        const google = results[0] || {};
-        const openLib = results[1] || {};
-        applyVolume(book, google);
-        applyVolume(book, openLib);
-        const googleIds = google.ids || (google.id ? [google.id] : []);
-        const isbns = (google.isbns || []).concat(book.isbn ? [book.isbn] : []);
-        const isbnCovers = isbns.map(openLibraryIsbn);
-        const amazonCovers = isbns.map(amazonCover);
-        const googleCovers = googleIds.map(googleFlatCover);
-        return pickBestCover(
-          uniqueUrls(
-            (openLib.covers || [])
-              .concat([openLib.cover])
-              .concat(isbnCovers)
-              .concat(amazonCovers)
-              .concat(googleCovers)
-          )
-        );
-      })
-      .then(function (url) {
-        book.coverUrl = url || book.coverUrl || "";
-        coverCache.set(key, {
-          url: book.coverUrl,
-          pages: book.pages,
-          genres: book.genres || [],
-        });
+    if (isAudioFormat(book) || !book.isbn) return fillCoverFromSearch(book);
+    book.coverUrl = openLibraryIsbn(book.isbn);
+    book.metaLoaded = true;
+    rememberCover(book);
+    enrichInBackground(book);
+    return Promise.resolve(book.coverUrl);
+  }
+
+  function isAudioFormat(book) {
+    return /audio|audible/.test(String(book.format || "").toLowerCase());
+  }
+
+  function printIsbns(isbns) {
+    const print = [];
+    const rest = [];
+    (isbns || []).forEach(function (isbn) {
+      const clean = normalizeIsbn(isbn);
+      if (!clean) return;
+      if (/^979/.test(clean)) rest.push(clean);
+      else if (print.indexOf(clean) === -1) print.push(clean);
+    });
+    return print.length ? print : rest;
+  }
+
+  function fillCoverFromSearch(book) {
+    return itunesPrintCover(book).then(function (url) {
+      if (url) {
+        book.coverUrl = url;
         book.metaLoaded = true;
-        return book.coverUrl;
+        rememberCover(book);
+        enrichInBackground(book);
+        return url;
+      }
+      const amazon = (!isAudioFormat(book) && (amazonCover(book.asin) || amazonCover(book.isbn))) || "";
+      if (amazon) {
+        book.coverUrl = amazon;
+        book.metaLoaded = true;
+        rememberCover(book);
+        enrichInBackground(book);
+        return amazon;
+      }
+      return openLibrarySearch(book).then(function (openLib) {
+        applyVolume(book, openLib);
+        const fromOl = openLib.cover || (openLib.covers && openLib.covers[0]) || "";
+        if (fromOl) {
+          book.coverUrl = fromOl;
+          book.metaLoaded = true;
+          rememberCover(book);
+          return fromOl;
+        }
+        return googlePrintCover(book).then(function (gurl) {
+          book.coverUrl = gurl || "";
+          book.metaLoaded = true;
+          rememberCover(book);
+          return book.coverUrl;
+        });
       });
+    });
+  }
+
+  function itunesPrintCover(book) {
+    const title = String(book.title || "").trim();
+    const author = firstAuthor(book.authors);
+    const term = (title + " " + author).trim();
+    if (!term) return Promise.resolve("");
+    const want = normalizeTitle(title);
+    const last = author.split(/\s+/).filter(Boolean).pop() || "";
+    return itunesLookup(term, "ebook", want, last).then(function (url) {
+      if (url) return url;
+      return itunesLookup(term, "audiobook", want, last);
+    });
+  }
+
+  function itunesLookup(term, entity, want, last) {
+    const url =
+      "https://itunes.apple.com/search?term=" + encodeURIComponent(term) + "&entity=" + entity + "&limit=8";
+    return fetch(url)
+      .then(function (response) {
+        if (!response.ok) return {};
+        return response.json();
+      })
+      .then(function (data) {
+        const results = data.results || [];
+        let i;
+        for (i = 0; i < results.length; i += 1) {
+          const item = results[i];
+          const name = normalizeTitle(item.trackName || item.collectionName || "");
+          if (!name || (want && name.indexOf(want.slice(0, 22)) === -1)) continue;
+          if (/summary|easy reads|minutes books|bundle/.test(name)) continue;
+          const artist = String(item.artistName || "").toLowerCase();
+          if (last && artist.indexOf(last.toLowerCase()) === -1) continue;
+          const art = item.artworkUrl100 || item.artworkUrl60 || "";
+          if (art) return enlargeItunesArt(art);
+        }
+        return "";
+      })
+      .catch(function () {
+        return "";
+      });
+  }
+
+  function enlargeItunesArt(url) {
+    return String(url || "").replace(/\d+x\d+bb/, "600x600bb");
+  }
+
+  function normalizeTitle(text) {
+    return String(text || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  }
+
+  function googlePrintCover(book) {
+    const title = String(book.title || "").replace(/"/g, "");
+    const author = firstAuthor(book.authors).replace(/"/g, "");
+    const query = 'intitle:"' + title + '" inauthor:"' + author + '"';
+    return fetchGoogleVolume(query).then(function (vol) {
+      if (!vol || !vol.id) return "";
+      return googleFlatCover(vol.id);
+    });
   }
 
   function applyCachedMeta(book, cached) {
@@ -731,7 +955,15 @@
   function applyVolume(book, volume) {
     if (!volume) return;
     if (!book.pages && volume.pages) book.pages = volume.pages;
-    if ((!book.genres || !book.genres.length) && volume.genres && volume.genres.length) book.genres = volume.genres;
+    if (volume.genres && volume.genres.length) book.genres = mergeGenres(book.genres, volume.genres);
+  }
+
+  function mergeGenres(current, extra) {
+    const out = (current || []).slice();
+    (extra || []).forEach(function (genre) {
+      if (genre && out.indexOf(genre) === -1) out.push(genre);
+    });
+    return out.slice(0, 4);
   }
 
   function uniqueUrls(list) {
@@ -790,7 +1022,7 @@
       const image = new Image();
       const timer = window.setTimeout(function () {
         resolve(null);
-      }, 6000);
+      }, 3500);
       image.crossOrigin = "anonymous";
       image.onload = function () {
         window.clearTimeout(timer);
@@ -879,8 +1111,10 @@
     return core + (check === 10 ? "X" : String(check));
   }
 
-  function amazonCover(isbn) {
-    const isbn10 = toIsbn10(isbn);
+  function amazonCover(id) {
+    const asin = normalizeAsin(id);
+    if (asin) return "https://images-na.ssl-images-amazon.com/images/P/" + asin + ".01.LZZZZZZZ.jpg";
+    const isbn10 = toIsbn10(id);
     if (!isbn10) return "";
     return "https://images-na.ssl-images-amazon.com/images/P/" + isbn10 + ".01.LZZZZZZZ.jpg";
   }
@@ -905,10 +1139,12 @@
   }
 
   function fetchGoogleVolume(query) {
+    if (skipGoogle) return Promise.resolve(null);
     return fetch(
       "https://www.googleapis.com/books/v1/volumes?q=" + encodeURIComponent(query) + "&printType=books&maxResults=5"
     )
       .then(function (response) {
+        if (response.status === 429) skipGoogle = true;
         if (!response.ok) return null;
         return response.json();
       })
@@ -956,17 +1192,45 @@
     const found = [];
     categories.forEach(function (category) {
       String(category)
-        .split("/")
+        .split(/[/,]/)
         .forEach(function (part) {
-          const label = part.trim().replace(/\s+/g, " ");
-          if (!label || /^fiction$/i.test(label) || /^general$/i.test(label)) return;
-          const pretty = label.replace(/\b\w/g, function (ch) {
-            return ch.toUpperCase();
-          });
-          if (found.indexOf(pretty) === -1) found.push(pretty);
+          const pretty = canonicalGenre(part);
+          if (!pretty || found.indexOf(pretty) === -1) return;
+          found.push(pretty);
         });
     });
     return found.slice(0, 4);
+  }
+
+  function canonicalGenre(raw) {
+    const label = String(raw || "")
+      .trim()
+      .replace(/\s+/g, " ");
+    if (!label || label.length > 42) return "";
+    const t = label.toLowerCase();
+    if (
+      /^(fiction|general|accessible book|protected daisy|in library|overdrive|english|american|british|ebooks?|open library|lending library|internet archive|large type|large print|audiobooks?|compact discs|romans, nouvelles|romans|nouvelles|fin du monde|vol spatial|astronautes)$/.test(
+        t
+      )
+    ) {
+      return "";
+    }
+    if (/^nyt:|new york times|printdisabled/.test(t)) return "";
+    if (/sci-?fi|science[-\s]?fiction|hard sci/.test(t)) return "Science Fiction";
+    if (/\bfantasy\b/.test(t)) return "Fantasy";
+    if (/\bromance\b/.test(t)) return "Romance";
+    if (/\bthriller|\bsuspense\b/.test(t)) return "Thriller";
+    if (/\bmystery|\bdetective\b/.test(t)) return "Mystery";
+    if (/\bhorror\b/.test(t)) return "Horror";
+    if (/young adult|^ya\b|juvenile/.test(t)) return "Young Adult";
+    if (/historical/.test(t)) return "Historical";
+    if (/dystop/.test(t)) return "Dystopia";
+    if (/adventure/.test(t)) return "Adventure";
+    if (/memoir|biography|autobiograph/.test(t)) return "Memoir";
+    if (/non-?fiction/.test(t)) return "Nonfiction";
+    return label.replace(/\b\w/g, function (ch) {
+      return ch.toUpperCase();
+    });
   }
 
   function openLibrarySearch(book) {
@@ -985,14 +1249,13 @@
     const params = new URLSearchParams({
       title: title,
       author: author,
-      language: "eng",
-      limit: "8",
+      limit: "4",
     });
-    return fetch("https://openlibrary.org/search.json?" + params)
-      .then(function (response) {
-        if (!response.ok) return {};
-        return response.json();
-      })
+    return olFetch(
+      "/search.json?" +
+        params.toString() +
+        "&fields=key,title,subtitle,cover_i,cover_width,cover_height,number_of_pages_median,subject,isbn"
+    )
       .then(function (data) {
         const want = String(title || "")
           .toLowerCase()
@@ -1006,30 +1269,81 @@
             if (want && got.indexOf(want.slice(0, 24)) === -1) return false;
             const width = doc.cover_width || 0;
             const height = doc.cover_height || 0;
-            if (height && height < 400) return false;
-            if (width && height && width / height > 0.82) return false;
+            if (width && height && width / height > 1.2) return false;
             return !!doc.cover_i;
           })
           .sort(function (a, b) {
             return (b.cover_height || 0) - (a.cover_height || 0);
           });
         const covers = [];
+        const isbns = [];
         docs.forEach(function (doc) {
           const url = "https://covers.openlibrary.org/b/id/" + doc.cover_i + "-L.jpg";
           if (covers.indexOf(url) === -1) covers.push(url);
+          printIsbns(doc.isbn || []).forEach(function (isbn) {
+            if (isbns.indexOf(isbn) === -1) isbns.push(isbn);
+          });
         });
         const doc = docs[0];
-        if (!doc) return { covers: covers };
-        return {
+        if (!doc) return { covers: covers, isbns: isbns };
+        const subjects = [];
+        docs.forEach(function (item) {
+          (item.subject || []).forEach(function (subject) {
+            subjects.push(subject);
+          });
+        });
+        const base = {
           cover: covers[0] || "",
           covers: covers,
+          isbns: isbns,
           pages: doc.number_of_pages_median || null,
-          genres: normalizeGenres(doc.subject ? doc.subject.slice(0, 6) : []),
+          genres: normalizeGenres(subjects.slice(0, 24)),
         };
+        if (base.genres.length || !doc.key) return base;
+        return olFetch(doc.key + ".json")
+          .then(function (work) {
+            const fromWork = (work && (work.subjects || work.subject)) || [];
+            base.genres = mergeGenres(base.genres, normalizeGenres(fromWork.slice(0, 24)));
+            return base;
+          })
+          .catch(function () {
+            return base;
+          });
       })
       .catch(function () {
         return {};
       });
+  }
+
+  function fetchJsonTimed(url, ms) {
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = window.setTimeout(function () {
+      if (ctrl) ctrl.abort();
+    }, ms || 4000);
+    return fetch(url, ctrl ? { signal: ctrl.signal } : undefined)
+      .then(function (response) {
+        window.clearTimeout(timer);
+        if (!response.ok) return {};
+        return response.json();
+      })
+      .catch(function () {
+        window.clearTimeout(timer);
+        return {};
+      });
+  }
+
+  function olFetch(pathAndQuery) {
+    const remote = "https://openlibrary.org" + pathAndQuery;
+    return fetchJsonTimed("/ol" + pathAndQuery, 4000).then(function (data) {
+      if (data && (data.docs || data.key || data.title)) return data;
+      return fetchJsonTimed(remote, 4000);
+    });
+  }
+
+  function libraryCoverSrc(url) {
+    if (!url) return "";
+    if (/amazon\.com|ssl-images-amazon|mzstatic\.com/.test(url)) return url;
+    return proxiedCover(url);
   }
 
   function proxiedCover(url) {
@@ -1246,31 +1560,43 @@
         return book.genres || [];
       }
     );
-    if (genreCounts.length >= 2) {
+    const moodCounts =
+      state.source === "storygraph"
+        ? countTags(books, function (book) {
+            return book.moods || [];
+          })
+        : [];
+    if (moodCounts.length >= 2) {
+      slides.push({
+        kind: "moods",
+        label: "Moods",
+        books: [],
+        draw: function (ctx, images, theme, page, total) {
+          drawPieSlide(ctx, "The mood", moodCounts.slice(0, 6), theme, page, total);
+        },
+      });
+    } else if (genreCounts.length >= 2) {
       slides.push({
         kind: "genres",
         label: "Genres",
         books: [],
         draw: function (ctx, images, theme, page, total) {
-          drawBarsSlide(ctx, "Genre mix", genreCounts.slice(0, 6), theme, page, total);
+          drawPieSlide(ctx, "The genre", genreCounts.slice(0, 6), theme, page, total);
         },
       });
-    }
-
-    if (state.source === "storygraph") {
-      const moodCounts = countTags(books, function (book) {
-        return book.moods || [];
+    } else if (
+      books.some(function (book) {
+        return !book.metaLoaded;
+      })
+    ) {
+      slides.push({
+        kind: "genres",
+        label: "Genres",
+        books: [],
+        draw: function (ctx, images, theme, page, total) {
+          drawWaitingSlide(ctx, "The genre", "Looking up genres with the covers…", theme, page, total);
+        },
       });
-      if (moodCounts.length >= 2) {
-        slides.push({
-          kind: "moods",
-          label: "Moods",
-          books: [],
-          draw: function (ctx, images, theme, page, total) {
-            drawPieSlide(ctx, "The mood", moodCounts.slice(0, 6), theme, page, total);
-          },
-        });
-      }
     }
 
     if (state.source === "goodreads") {
@@ -1394,6 +1720,7 @@
   }
 
   function renderStory() {
+    syncCanvasFormat();
     const token = (renderToken += 1);
     const books = selectedBooks();
     const perPage = booksPerPage();
@@ -1406,7 +1733,8 @@
 
     els.slideSummary.textContent =
       totalSlides +
-      " stories · title" +
+      (STORY.height === 1080 ? " posts" : " stories") +
+      " · title" +
       (pages.length ? " + " + books.length + " covers (" + perPage + "/page, " + sampleGrid.cols + "×" + sampleGrid.rows + ")" : "") +
       (stats.length ? " + " + stats.length + " stats" : "");
 
@@ -1476,16 +1804,30 @@
     };
   }
 
+  function titleCanvas(theme, px) {
+    return Math.round(px * (theme.size || 1));
+  }
+
+  function uiCanvas(theme, px) {
+    return Math.round(Math.max(px, 30) * (theme.size || 1) * 1.55);
+  }
+
   function fontTitle(theme, px) {
     const display = theme.font === "Bebas Neue" || theme.font === "Outfit";
     const style = display ? "" : "italic ";
     const fallback = display ? "Outfit, sans-serif" : "Georgia, serif";
-    return style + Math.round(px * (theme.size || 1)) + "px '" + theme.font + "', " + fallback;
+    return style + titleCanvas(theme, px) + "px '" + theme.font + "', " + fallback;
+  }
+
+  function fontTitleExact(theme, canvasPx) {
+    const display = theme.font === "Bebas Neue" || theme.font === "Outfit";
+    const style = display ? "" : "italic ";
+    const fallback = display ? "Outfit, sans-serif" : "Georgia, serif";
+    return style + Math.round(canvasPx) + "px '" + theme.font + "', " + fallback;
   }
 
   function fontUi(theme, px, weight) {
-    const size = Math.round(Math.max(px, 30) * (theme.size || 1) * 1.55);
-    return (weight ? weight + " " : "") + size + "px '" + theme.font + "', Outfit, sans-serif";
+    return (weight ? weight + " " : "") + uiCanvas(theme, px) + "px '" + theme.font + "', Outfit, sans-serif";
   }
 
   function ensureThemeFont(theme) {
@@ -1493,6 +1835,53 @@
     return document.fonts.load(fontTitle(theme, 80)).catch(function () {
       return null;
     });
+  }
+
+  function hexLum(hex) {
+    const h = String(hex || "").replace("#", "");
+    const full = h.length === 3 ? h[0] + h[0] + h[1] + h[1] + h[2] + h[2] : h;
+    if (full.length < 6) return 0.5;
+    const r = parseInt(full.slice(0, 2), 16) / 255;
+    const g = parseInt(full.slice(2, 4), 16) / 255;
+    const b = parseInt(full.slice(4, 6), 16) / 255;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  function inkOn(fill, theme) {
+    return hexLum(fill) > 0.62 ? theme.ink : theme.bg;
+  }
+
+  function percentsSum100(counts) {
+    const sum =
+      counts.reduce(function (n, c) {
+        return n + c;
+      }, 0) || 1;
+    const raw = counts.map(function (c) {
+      return (c / sum) * 100;
+    });
+    const floors = raw.map(function (v) {
+      return Math.floor(v);
+    });
+    let leftover =
+      100 -
+      floors.reduce(function (n, v) {
+        return n + v;
+      }, 0);
+    const order = raw
+      .map(function (v, i) {
+        return { i: i, frac: v - Math.floor(v) };
+      })
+      .sort(function (a, b) {
+        return b.frac - a.frac;
+      });
+    const out = floors.slice();
+    let k = 0;
+    while (leftover > 0 && order.length) {
+      out[order[k % order.length].i] += 1;
+      leftover -= 1;
+      k += 1;
+    }
+    return out;
   }
 
   function mixHex(a, b, t) {
@@ -1525,6 +1914,27 @@
     return "rgba(" + r + "," + g + "," + b + "," + alpha + ")";
   }
 
+  function applyBackground(photo, selectedEl) {
+    state.bgPhoto = photo && photo.url ? photo : null;
+    state.bgImage = null;
+    Array.prototype.forEach.call(els.bgPicks.children, function (child) {
+      child.classList.toggle("selected", child === selectedEl);
+    });
+    if (photo && photo.creditUrl) {
+      els.bgCredit.innerHTML = photo.credit.replace(
+        "Unsplash",
+        '<a href="' + photo.creditUrl + '" target="_blank" rel="noreferrer">Unsplash</a>'
+      );
+    } else {
+      els.bgCredit.textContent = photo && photo.credit ? photo.credit : "Solid color (no photo).";
+    }
+    if (els.textColor && els.textColor.dataset.touched !== "1") {
+      els.textColor.value = state.bgPhoto ? THEMES.midnight.ink : THEMES.blush.ink;
+    }
+    syncBgColorVisibility();
+    renderStory();
+  }
+
   function initBgPicks() {
     els.bgPicks.innerHTML = "";
     UNSPLASH_PHOTOS.forEach(function (photo) {
@@ -1538,28 +1948,53 @@
         btn.style.backgroundColor = els.solidColor ? els.solidColor.value : THEMES.blush.bg;
       }
       btn.addEventListener("click", function () {
-        state.bgPhoto = photo.url ? photo : null;
-        state.bgImage = null;
-        Array.prototype.forEach.call(els.bgPicks.children, function (child) {
-          child.classList.toggle("selected", child === btn);
-        });
-        els.bgCredit.innerHTML = photo.creditUrl
-          ? photo.credit.replace("Unsplash", '<a href="' + photo.creditUrl + '" target="_blank" rel="noreferrer">Unsplash</a>')
-          : photo.credit;
-        if (els.textColor && els.textColor.dataset.touched !== "1") {
-          els.textColor.value = photo.url ? THEMES.midnight.ink : THEMES.blush.ink;
-        }
-        syncBgColorVisibility();
-        renderStory();
+        applyBackground(photo.url ? photo : { credit: photo.credit }, btn);
       });
       els.bgPicks.appendChild(btn);
     });
+
+    const uploadBtn = document.createElement("button");
+    uploadBtn.type = "button";
+    uploadBtn.className = "bg-swatch upload";
+    uploadBtn.title = "Upload a photo from your computer";
+    uploadBtn.textContent = "Upload";
+    uploadBtn.addEventListener("click", function () {
+      if (state.customBgPhoto && state.bgPhoto !== state.customBgPhoto) {
+        applyBackground(state.customBgPhoto, uploadBtn);
+        return;
+      }
+      if (els.bgUpload) els.bgUpload.click();
+    });
+    els.bgPicks.appendChild(uploadBtn);
+    els.bgUploadSwatch = uploadBtn;
+
+    if (els.bgUpload) {
+      els.bgUpload.addEventListener("change", function () {
+        const file = els.bgUpload.files && els.bgUpload.files[0];
+        els.bgUpload.value = "";
+        if (!file || file.type.indexOf("image/") !== 0) return;
+        if (state.customBgUrl) URL.revokeObjectURL(state.customBgUrl);
+        const url = URL.createObjectURL(file);
+        state.customBgUrl = url;
+        const photo = {
+          id: "upload",
+          url: url,
+          credit: file.name + " · on this device",
+          local: true,
+        };
+        state.customBgPhoto = photo;
+        uploadBtn.style.backgroundImage = "url('" + url + "')";
+        uploadBtn.classList.add("has-photo");
+        uploadBtn.textContent = "Your photo";
+        applyBackground(photo, uploadBtn);
+      });
+    }
     syncBgColorVisibility();
   }
 
   function syncBgColorVisibility() {
-    if (!els.bgColorLabel) return;
-    els.bgColorLabel.hidden = !!state.bgPhoto;
+    if (els.bgColorLabel) els.bgColorLabel.hidden = !!state.bgPhoto;
+    if (els.bgBlurLabel) els.bgBlurLabel.hidden = !state.bgPhoto;
   }
 
   function syncSolidSwatch() {
@@ -1574,9 +2009,10 @@
       return Promise.resolve();
     }
     if (state.bgImage && state.bgImage._src === url) return Promise.resolve();
+    const local = state.bgPhoto.local || url.indexOf("blob:") === 0 || url.indexOf("data:") === 0;
     return new Promise(function (resolve) {
       const image = new Image();
-      image.crossOrigin = "anonymous";
+      if (!local) image.crossOrigin = "anonymous";
       image.onload = function () {
         image._src = url;
         state.bgImage = image;
@@ -1586,7 +2022,7 @@
         state.bgImage = null;
         resolve();
       };
-      image.src = proxiedCover(url);
+      image.src = local ? url : proxiedCover(url);
     });
   }
 
@@ -1661,7 +2097,7 @@
 
   function makePhone(page, total, label) {
     const wrap = document.createElement("div");
-    wrap.className = "phone";
+    wrap.className = "phone" + (STORY.height === 1080 ? " is-post" : "");
     wrap.dataset.kind = String(label || "story").toLowerCase().replace(/[^a-z0-9]+/g, "-");
     const canvas = document.createElement("canvas");
     canvas.width = STORY.width;
@@ -1680,10 +2116,13 @@
     ctx.fillRect(0, 0, STORY.width, STORY.height);
     if (state.bgImage) {
       const img = state.bgImage;
-      const scale = Math.max(STORY.width / img.width, STORY.height / img.height);
+      const blurOn = !!(els.bgBlur && els.bgBlur.checked);
+      const blurPx = blurOn ? 36 : 0;
+      const scale = Math.max(STORY.width / img.width, STORY.height / img.height) * (blurOn ? 1.12 : 1);
       const dw = img.width * scale;
       const dh = img.height * scale;
       ctx.save();
+      if (blurOn) ctx.filter = "blur(" + blurPx + "px)";
       ctx.globalAlpha = els.bgOpacity ? Number(els.bgOpacity.value) / 100 : 0.55;
       ctx.drawImage(img, (STORY.width - dw) / 2, (STORY.height - dh) / 2, dw, dh);
       ctx.restore();
@@ -1696,7 +2135,7 @@
     ctx.fillStyle = theme.muted;
     ctx.font = fontUi(theme, 24);
     ctx.textAlign = "center";
-    ctx.fillText(page + " / " + total, STORY.width / 2, STORY.height - 22);
+    ctx.fillText(page + " / " + total, STORY.width / 2, STORY.height - Math.max(22, Math.round(uiCanvas(theme, 24) * 0.38)));
   }
 
   function drawRecapSlide(ctx, books, theme, page, total) {
@@ -1704,13 +2143,17 @@
     ctx.textAlign = "center";
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText("THE RECAP", STORY.width / 2, 280);
+    ctx.fillText("THE RECAP", STORY.width / 2, vy(280));
     ctx.fillStyle = theme.ink;
     ctx.font = fontTitle(theme, 140);
-    ctx.fillText(String(books.length), STORY.width / 2, 480);
+    ctx.fillText(String(books.length), STORY.width / 2, vy(480));
     ctx.font = fontUi(theme, 36);
     ctx.fillStyle = theme.muted;
-    ctx.fillText(books.length === 1 ? "book" : "books", STORY.width / 2, 540);
+    ctx.fillText(
+      books.length === 1 ? "book" : "books",
+      STORY.width / 2,
+      vy(480) + Math.round(titleCanvas(theme, 140) * 0.28) + Math.round(uiCanvas(theme, 36) * 0.7)
+    );
 
     const avg = averageRating(books);
     const busy = busiestMonth(books);
@@ -1731,10 +2174,11 @@
 
     ctx.fillStyle = theme.ink;
     ctx.font = fontUi(theme, 34);
-    let y = 760;
+    let y = vy(760);
+    const recapGap = uiCanvas(theme, 34) + 28;
     lines.forEach(function (line) {
       ctx.fillText(line, STORY.width / 2, y);
-      y += 92;
+      y += recapGap;
     });
     drawPageMark(ctx, page, total, theme);
   }
@@ -1744,14 +2188,15 @@
     ctx.textAlign = "center";
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText("THE PERFECT SCORES", STORY.width / 2, 220);
+    ctx.fillText("THE PERFECT SCORES", STORY.width / 2, vy(220));
     ctx.fillStyle = theme.ink;
     ctx.font = fontTitle(theme, 72);
-    ctx.fillText("5-star books", STORY.width / 2, 310);
+    ctx.fillText("5-star books", STORY.width / 2, vy(310));
     ctx.fillStyle = theme.muted;
     ctx.font = fontUi(theme, 28);
-    ctx.fillText(totalFive === 1 ? "1 perfect rating" : totalFive + " books you rated 4.75+", STORY.width / 2, 370);
-    const grid = packGrid(Math.max(images.length, 1), 0, { top: 420, bottom: 70, pad: 48 });
+    const fiveSubY = vy(310) + Math.round(titleCanvas(theme, 72) * 0.55) + Math.round(uiCanvas(theme, 28) * 0.35);
+    ctx.fillText(totalFive === 1 ? "1 perfect rating" : totalFive + " books you rated 4.75+", STORY.width / 2, fiveSubY);
+    const grid = packGrid(Math.max(images.length, 1), 0, { top: fiveSubY + 50, bottom: 70, pad: 48 });
     images.forEach(function (entry, i) {
       if (i >= images.length) return;
       const pos = coverCellOrigin(i, images.length, grid);
@@ -1765,26 +2210,28 @@
     ctx.textAlign = "center";
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText(copy.kicker, STORY.width / 2, 240);
+    ctx.fillText(copy.kicker, STORY.width / 2, vy(240));
     ctx.fillStyle = theme.ink;
     ctx.font = fontTitle(theme, 78);
-    ctx.fillText(copy.headline, STORY.width / 2, 340);
-    const coverW = 420;
-    const coverH = 630;
+    ctx.fillText(copy.headline, STORY.width / 2, vy(340));
+    const coverH = Math.min(vy(630), STORY.height - vy(400) - vy(260));
+    const coverW = Math.round(coverH * (2 / 3));
     const coverX = (STORY.width - coverW) / 2;
-    drawCover(ctx, entry, coverX, 400, coverW, coverH, theme);
+    drawCover(ctx, entry, coverX, vy(400), coverW, coverH, theme);
     ctx.fillStyle = theme.ink;
     ctx.font = fontTitle(theme, 44);
     const titleLines = wrapText(ctx, entry && entry.book ? entry.book.title : "", 860);
-    let y = 1100;
+    let y = vy(400) + coverH + vy(70);
+    const titleGap = Math.round(titleCanvas(theme, 44) * 1.15);
     titleLines.slice(0, 3).forEach(function (line) {
       ctx.fillText(line, STORY.width / 2, y);
-      y += 54;
+      y += titleGap;
     });
     ctx.fillStyle = theme.muted;
     ctx.font = fontUi(theme, 30);
+    const detailGap = uiCanvas(theme, 30) + 12;
     ctx.fillText(copy.detail, STORY.width / 2, y + 16);
-    if (copy.sub) ctx.fillText(copy.sub, STORY.width / 2, y + 60);
+    if (copy.sub) ctx.fillText(copy.sub, STORY.width / 2, y + 16 + detailGap);
     drawPageMark(ctx, page, total, theme);
   }
 
@@ -1802,18 +2249,19 @@
     ctx.textAlign = "center";
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText(opts.kicker, STORY.width / 2, 220);
+    ctx.fillText(opts.kicker, STORY.width / 2, vy(220));
     ctx.fillStyle = theme.ink;
     ctx.font = fontTitle(theme, 70);
-    ctx.fillText(opts.headline, STORY.width / 2, 310);
-    drawPair(ctx, longEntry, longest, 90, 400, opts.leftLabel, theme, opts.detail);
-    drawPair(ctx, shortEntry, shortest, 560, 400, opts.rightLabel, theme, opts.detail);
+    ctx.fillText(opts.headline, STORY.width / 2, vy(310));
+    const pairY = vy(400);
+    const pairH = Math.min(vy(640), STORY.height - pairY - vy(180));
+    const pairW = Math.round(pairH * (430 / 640));
+    drawPair(ctx, longEntry, longest, 90, pairY, pairW, pairH, opts.leftLabel, theme, opts.detail);
+    drawPair(ctx, shortEntry, shortest, STORY.width - 90 - pairW, pairY, pairW, pairH, opts.rightLabel, theme, opts.detail);
     drawPageMark(ctx, page, total, theme);
   }
 
-  function drawPair(ctx, entry, book, x, y, label, theme, detailFn) {
-    const w = 430;
-    const h = 640;
+  function drawPair(ctx, entry, book, x, y, w, h, label, theme, detailFn) {
     ctx.textAlign = "center";
     ctx.fillStyle = theme.muted;
     ctx.font = fontUi(theme, 26);
@@ -1821,28 +2269,53 @@
     drawCover(ctx, entry, x, y, w, h, theme);
     ctx.fillStyle = theme.ink;
     ctx.font = fontTitle(theme, 34);
+    const pairGap = Math.round(titleCanvas(theme, 34) * 1.15);
     wrapText(ctx, book.title, w).slice(0, 2).forEach(function (line, i) {
-      ctx.fillText(line, x + w / 2, y + h + 50 + i * 40);
+      ctx.fillText(line, x + w / 2, y + h + 50 + i * pairGap);
     });
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 28);
     const detail = detailFn ? detailFn(book) : book.pages + " pages";
-    ctx.fillText(detail, x + w / 2, y + h + 140);
+    ctx.fillText(detail, x + w / 2, y + h + 50 + pairGap * 2 + Math.round(uiCanvas(theme, 28) * 0.7));
   }
 
   function pieSliceColors(theme, count) {
-    const light = mixHex(theme.bg, "#ffffff", 0.35);
-    const palette = [
-      theme.accent,
-      mixHex(theme.accent, theme.ink, 0.35),
-      mixHex(theme.ink, theme.accent, 0.45),
-      mixHex(theme.accent, light, 0.4),
-      mixHex(theme.ink, light, 0.55),
-      mixHex(theme.accent, theme.ink, 0.7),
-    ];
+    const dark = hexLum(theme.bg) < 0.45;
+    const palette = dark
+      ? [
+          theme.accent,
+          mixHex(theme.ink, theme.accent, 0.22),
+          mixHex(theme.accent, theme.ink, 0.5),
+          mixHex(theme.ink, theme.bg, 0.18),
+          mixHex(theme.accent, theme.bg, 0.32),
+          mixHex(theme.ink, theme.accent, 0.68),
+        ]
+      : [
+          theme.accent,
+          mixHex(theme.ink, theme.accent, 0.15),
+          mixHex(theme.accent, "#e2b7ac", 0.38),
+          mixHex(theme.ink, theme.bg, 0.42),
+          "#b08978",
+          mixHex(theme.accent, theme.bg, 0.58),
+        ];
     const colors = [];
     for (let i = 0; i < count; i += 1) colors.push(palette[i % palette.length]);
     return colors;
+  }
+
+  function drawWaitingSlide(ctx, headline, note, theme, page, total) {
+    paintBase(ctx, theme, 7);
+    ctx.textAlign = "center";
+    ctx.fillStyle = theme.accent;
+    ctx.font = fontUi(theme, 22, "500");
+    ctx.fillText("THE BREAKDOWN", STORY.width / 2, vy(220));
+    ctx.fillStyle = theme.ink;
+    ctx.font = fontTitle(theme, 76);
+    ctx.fillText(headline, STORY.width / 2, vy(340));
+    ctx.fillStyle = theme.muted;
+    ctx.font = fontUi(theme, 28);
+    ctx.fillText(note, STORY.width / 2, vy(440));
+    drawPageMark(ctx, page, total, theme);
   }
 
   function drawPieSlide(ctx, headline, items, theme, page, total) {
@@ -1850,18 +2323,42 @@
     ctx.textAlign = "center";
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText("THE BREAKDOWN", STORY.width / 2, 220);
+    ctx.fillText("THE BREAKDOWN", STORY.width / 2, vy(200));
     ctx.fillStyle = theme.ink;
     ctx.font = fontTitle(theme, 76);
-    ctx.fillText(headline, STORY.width / 2, 320);
+    const headY = vy(200) + Math.round(uiCanvas(theme, 22) * 0.45) + Math.round(titleCanvas(theme, 76) * 0.85);
+    ctx.fillText(headline, STORY.width / 2, headY);
 
     const sum = items.reduce(function (n, item) {
       return n + item.count;
     }, 0) || 1;
     const colors = pieSliceColors(theme, items.length);
+    const pcts = percentsSum100(
+      items.map(function (item) {
+        return item.count;
+      })
+    );
+    const colW = 430;
+    const colGap = 52;
+    const nameSpec = 40;
+    const metaSpec = 28;
+    const nameH = titleCanvas(theme, nameSpec);
+    const metaH = titleCanvas(theme, metaSpec);
+    const rowH = nameH + metaH + 52;
+    const cols = items.length <= 1 ? 1 : 2;
+    const leftN = cols === 1 ? items.length : Math.ceil(items.length / 2);
+    const legendRows = Math.max(1, leftN);
+    const legendBottom = STORY.height - Math.max(96, uiCanvas(theme, 24) + 40);
+    const legendY = legendBottom - legendRows * rowH;
+    const pieTop = headY + Math.round(titleCanvas(theme, 76) * 0.25) + 24;
+    const pieBottom = legendY - 28;
     const cx = STORY.width / 2;
-    const cy = 620;
-    const radius = 240;
+    const cy = (pieTop + pieBottom) / 2;
+    const radius = Math.max(
+      vy(160),
+      Math.min(STORY.width / 2 - 56, (pieBottom - pieTop) / 2)
+    );
+    const inner = Math.round(radius * 0.54);
     let angle = -Math.PI / 2;
     items.forEach(function (item, i) {
       const slice = (item.count / sum) * Math.PI * 2;
@@ -1872,62 +2369,66 @@
       ctx.fillStyle = colors[i];
       ctx.fill();
       ctx.strokeStyle = theme.bg;
-      ctx.lineWidth = 10;
+      ctx.lineWidth = Math.max(8, Math.round(radius * 0.03));
       ctx.stroke();
       angle += slice;
     });
+    ctx.beginPath();
+    ctx.arc(cx, cy, inner, 0, Math.PI * 2);
+    ctx.fillStyle = theme.bg;
+    ctx.fill();
 
-    const rows = [];
-    let remaining = items.length;
-    while (remaining > 3) {
-      rows.push(2);
-      remaining -= 2;
-    }
-    if (remaining === 3) {
-      rows.push(2);
-      rows.push(1);
-    } else if (remaining === 2) {
-      if (rows.length) {
-        rows.push(1);
-        rows.push(1);
-      } else rows.push(2);
-    } else if (remaining === 1) rows.push(1);
-
-    const gap = 64;
-    const rowH = 168;
-    const namePx = 52;
-    const metaPx = 28;
-    let index = 0;
-    let y = 940;
-    rows.forEach(function (count) {
-      const cellW = count === 1 ? 520 : Math.min(440, Math.floor((960 - gap) / 2));
-      const rowW = count * cellW + gap * (count - 1);
-      const startX = (STORY.width - rowW) / 2;
-      for (let c = 0; c < count; c += 1) {
-        const item = items[index];
-        const color = colors[index];
-        index += 1;
-        const x = startX + c * (cellW + gap) + cellW / 2;
-        roundRect(ctx, x - 18, y, 36, 36, 10);
-        ctx.fillStyle = color;
-        ctx.fill();
-        ctx.textAlign = "center";
-        ctx.fillStyle = theme.ink;
-        let px = namePx;
-        ctx.font = fontTitle(theme, px);
-        const maxNameW = cellW - 12;
-        while (px > 36 && ctx.measureText(item.name).width > maxNameW) {
-          px -= 2;
-          ctx.font = fontTitle(theme, px);
-        }
-        ctx.fillText(item.name, x, y + 88);
-        ctx.fillStyle = theme.muted;
-        ctx.font = fontTitle(theme, metaPx);
-        const pct = Math.round((item.count / sum) * 100);
-        const countLabel = item.count === 1 ? "1 book" : item.count + " books";
-        ctx.fillText(countLabel + "  ·  " + pct + "%", x, y + 132);
+    const top = items[0];
+    if (top) {
+      ctx.textAlign = "center";
+      ctx.fillStyle = theme.ink;
+      let holeName = Math.round(inner * 0.2);
+      ctx.font = fontTitleExact(theme, holeName);
+      const maxHole = inner * 1.65;
+      while (holeName > 20 && ctx.measureText(top.name).width > maxHole) {
+        holeName -= 1;
+        ctx.font = fontTitleExact(theme, holeName);
       }
-      y += rowH;
+      let holePct = Math.round(inner * 0.38);
+      ctx.font = fontTitleExact(theme, holePct);
+      while (holePct > 36 && ctx.measureText(pcts[0] + "%").width > maxHole) {
+        holePct -= 1;
+        ctx.font = fontTitleExact(theme, holePct);
+      }
+      const stack = holeName * 0.85 + holePct * 0.9 + 16;
+      const nameY = cy - stack / 2 + holeName * 0.8;
+      const pctY = nameY + holePct * 0.92 + 10;
+      ctx.font = fontTitleExact(theme, holeName);
+      ctx.fillText(top.name, cx, nameY);
+      ctx.fillStyle = theme.accent;
+      ctx.font = fontTitleExact(theme, holePct);
+      ctx.fillText(pcts[0] + "%", cx, pctY);
+    }
+
+    const originX = (STORY.width - (cols === 1 ? colW : colW * 2 + colGap)) / 2;
+    const swatch = Math.max(28, Math.round(nameH * 0.55));
+    items.forEach(function (item, i) {
+      const col = i < leftN ? 0 : 1;
+      const row = i < leftN ? i : i - leftN;
+      const x = originX + col * (colW + colGap);
+      const y = legendY + row * rowH;
+      roundRect(ctx, x, y + Math.round((nameH - swatch) / 2) + 6, swatch, swatch, 8);
+      ctx.fillStyle = colors[i];
+      ctx.fill();
+      ctx.textAlign = "left";
+      ctx.fillStyle = theme.ink;
+      let px = nameSpec;
+      ctx.font = fontTitle(theme, px);
+      const maxNameW = colW - swatch - 24;
+      while (px > 26 && ctx.measureText(item.name).width > maxNameW) {
+        px -= 1;
+        ctx.font = fontTitle(theme, px);
+      }
+      const textX = x + swatch + 16;
+      ctx.fillText(item.name, textX, y + 10 + nameH * 0.82);
+      ctx.fillStyle = theme.muted;
+      ctx.font = fontTitle(theme, metaSpec);
+      ctx.fillText(item.count === 1 ? "1 book" : item.count + " books", textX, y + 22 + nameH + metaH * 0.82);
     });
     drawPageMark(ctx, page, total, theme);
   }
@@ -1937,24 +2438,30 @@
     ctx.textAlign = "center";
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText("THE BREAKDOWN", STORY.width / 2, 240);
+    ctx.fillText("THE BREAKDOWN", STORY.width / 2, vy(240));
     ctx.fillStyle = theme.ink;
     ctx.font = fontTitle(theme, 76);
-    ctx.fillText(headline, STORY.width / 2, 340);
+    ctx.fillText(headline, STORY.width / 2, vy(340));
     const max = items[0] ? items[0].count : 1;
-    let y = 460;
-    items.forEach(function (item) {
+    const colors = pieSliceColors(theme, items.length);
+    const nameBar = uiCanvas(theme, 30);
+    const metaBar = titleCanvas(theme, 28);
+    const barH = nameBar + metaBar + 36;
+    const barStep = barH + 28;
+    let y = vy(460);
+    items.forEach(function (item, i) {
       const barW = 180 + (700 * item.count) / max;
-      roundRect(ctx, 140, y, barW, 112, 18);
-      ctx.fillStyle = theme.accent;
+      const fill = colors[i];
+      roundRect(ctx, 140, y, barW, barH, 18);
+      ctx.fillStyle = fill;
       ctx.fill();
-      ctx.fillStyle = theme.bg;
+      ctx.fillStyle = inkOn(fill, theme);
       ctx.textAlign = "left";
       ctx.font = fontUi(theme, 30);
-      ctx.fillText(item.name, 164, y + 46);
-      ctx.font = fontUi(theme, 24);
-      ctx.fillText(item.count === 1 ? "1 book" : item.count + " books", 164, y + 86);
-      y += 142;
+      ctx.fillText(item.name, 164, y + 12 + nameBar * 0.78);
+      ctx.font = fontTitle(theme, 28);
+      ctx.fillText(item.count === 1 ? "1 book" : item.count + " books", 164, y + 18 + nameBar + metaBar * 0.8);
+      y += barStep;
     });
     drawPageMark(ctx, page, total, theme);
   }
@@ -1964,14 +2471,15 @@
     ctx.textAlign = "center";
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText(state.source === "goodreads" ? "FROM GOODREADS" : "FROM STORYGRAPH", STORY.width / 2, 760);
+    ctx.fillText(state.source === "goodreads" ? "FROM GOODREADS" : "FROM STORYGRAPH", STORY.width / 2, vy(760));
     ctx.fillStyle = theme.ink;
     ctx.font = fontTitle(theme, 108);
     const lines = wrapText(ctx, title, 900);
-    let y = 900;
+    let y = vy(900);
+    const titleGap = Math.round(titleCanvas(theme, 108) * 1.08);
     lines.slice(0, 3).forEach(function (line) {
       ctx.fillText(line, STORY.width / 2, y);
-      y += 120;
+      y += titleGap;
     });
     ctx.fillStyle = theme.muted;
     ctx.font = fontUi(theme, 32);
@@ -2008,7 +2516,7 @@
       ctx.font = fontUi(theme, 28);
       ctx.textAlign = "center";
       wrapText(ctx, entry.book.title, w - 40).slice(0, 4).forEach(function (line, i) {
-        ctx.fillText(line, x + w / 2, y + h / 2 - 30 + i * 34);
+        ctx.fillText(line, x + w / 2, y + h / 2 - 30 + i * Math.round(uiCanvas(theme, 28) * 0.95));
       });
     }
     ctx.restore();
