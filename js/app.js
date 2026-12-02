@@ -67,73 +67,68 @@
     source: "storygraph",
   };
 
+  // Free results for the Unsplash search "cozy landscape". Unsplash+ photos are left out.
   const UNSPLASH_PHOTOS = [
     { id: "solid", label: "Solid", url: "", credit: "Solid color (no photo)." },
     {
-      id: "library",
-      url: "https://images.unsplash.com/photo-1605530361220-9553c71a0ec1?auto=format&fit=crop&w=1080&h=1920&q=80",
+      id: "zyslr75hc6A",
+      url: "https://images.unsplash.com/photo-1604715686140-d5bef96c8b9d?auto=format&fit=crop&w=1080&h=1920&q=80",
+      credit: "Photo by Pat Whelen on Unsplash",
+      creditUrl: "https://unsplash.com/photos/green-grass-field-near-lake-under-white-sky-during-daytime-zyslr75hc6A",
+    },
+    {
+      id: "LAQ9iATQTss",
+      url: "https://images.unsplash.com/photo-1639257985296-fe80bc0de1f8?auto=format&fit=crop&w=1080&h=1920&q=80",
+      credit: "Photo by Michal Janek on Unsplash",
+      creditUrl: "https://unsplash.com/photos/a-cabin-in-the-woods-at-night-with-the-stars-in-the-sky-LAQ9iATQTss",
+    },
+    {
+      id: "fgM8FqZfkMw",
+      url: "https://images.unsplash.com/photo-1639405791326-b1168dd7ad71?auto=format&fit=crop&w=1080&h=1920&q=80",
+      credit: "Photo by Dan Cutler on Unsplash",
+      creditUrl: "https://unsplash.com/photos/a-house-in-the-middle-of-a-forest-next-to-a-river-fgM8FqZfkMw",
+    },
+    {
+      id: "YU0N3TWecOo",
+      url: "https://images.unsplash.com/photo-1665074625555-08aaba10a180?auto=format&fit=crop&w=1080&h=1920&q=80",
+      credit: "Photo by Roxana Zerni on Unsplash",
+      creditUrl: "https://unsplash.com/photos/a-landscape-with-trees-and-hills-YU0N3TWecOo",
+    },
+    {
+      id: "8CbasEoII98",
+      url: "https://images.unsplash.com/photo-1665019648420-46f8eae3a240?auto=format&fit=crop&w=1080&h=1920&q=80",
+      credit: "Photo by Roxana Zerni on Unsplash",
+      creditUrl: "https://unsplash.com/photos/a-house-with-a-boat-in-the-water-8CbasEoII98",
+    },
+    {
+      id: "Pd-otMv5Trc",
+      url: "https://images.unsplash.com/photo-1688673678101-15195a13a44a?auto=format&fit=crop&w=1080&h=1920&q=80",
       credit: "Photo by Daniel J. Schwarz on Unsplash",
-      creditUrl: "https://unsplash.com/photos/brown-trees-on-snow-covered-ground-during-daytime-JUKqr-nhjzw",
+      creditUrl: "https://unsplash.com/photos/a-house-in-the-middle-of-a-field-with-mountains-in-the-background-Pd-otMv5Trc",
     },
     {
-      id: "stacks",
-      url: "https://images.unsplash.com/photo-1507842217343-583bb7270b66?auto=format&fit=crop&w=1080&h=1920&q=80",
-      credit: "Photo by Susan Q Yin on Unsplash",
-      creditUrl: "https://unsplash.com/photos/583bb7270b66",
+      id: "OjZQpt3aQ-Y",
+      url: "https://images.unsplash.com/photo-1794943400357-a389227706c4?auto=format&fit=crop&w=1080&h=1920&q=80",
+      credit: "Photo by Preet Patel on Unsplash",
+      creditUrl: "https://unsplash.com/photos/small-house-nestled-in-green-hills-OjZQpt3aQ-Y",
     },
     {
-      id: "old-books",
-      url: "https://images.unsplash.com/photo-1610116306796-6fea9f4fae38?auto=format&fit=crop&w=1080&h=1920&q=80",
-      credit: "Photo by Gülfer ERGİN on Unsplash",
-      creditUrl: "https://unsplash.com/photos/pile-of-open-paperback-books-LUGuCtvlk1Q",
+      id: "OEquo0fsV4E",
+      url: "https://images.unsplash.com/photo-1604261288039-9dafd14e21c7?auto=format&fit=crop&w=1080&h=1920&q=80",
+      credit: "Photo by Tolga Ahmetler on Unsplash",
+      creditUrl: "https://unsplash.com/photos/white-and-red-house-on-top-of-mountain-OEquo0fsV4E",
     },
     {
-      id: "bookstore",
-      url: "https://images.unsplash.com/photo-1561316441-2ab442340b55?auto=format&fit=crop&w=1080&h=1920&q=80",
-      credit: "Photo by Olesia Bahrii on Unsplash",
-      creditUrl: "https://unsplash.com/photos/white-and-brown-bed-comforter-O26_pLuR0Is",
+      id: "BhV0OyPkdoE",
+      url: "https://images.unsplash.com/photo-1788740877623-3dd7738bf287?auto=format&fit=crop&w=1080&h=1920&q=80",
+      credit: "Photo by rainathan on Unsplash",
+      creditUrl: "https://unsplash.com/photos/house-with-large-windows-in-field-BhV0OyPkdoE",
     },
     {
-      id: "pages",
-      url: "https://images.unsplash.com/photo-1741461500711-59b03bceb2ce?auto=format&fit=crop&w=1080&h=1920&q=80",
-      credit: "Photo by Giorgio Trovato on Unsplash",
-      creditUrl: "https://unsplash.com/photos/a-heart-shaped-latte-art-kySM9sW9OdA",
-    },
-    {
-      id: "paper",
-      url: "https://images.unsplash.com/photo-1516541196182-6bdb0512cdc2?auto=format&fit=crop&w=1080&h=1920&q=80",
-      credit: "Photo by Olga Thelavart on Unsplash",
-      creditUrl: "https://unsplash.com/photos/6bdb0512cdc2",
-    },
-    {
-      id: "forest",
-      url: "https://images.unsplash.com/photo-1441974231531-c6227db76b6e?auto=format&fit=crop&w=1080&h=1920&q=80",
-      credit: "Photo by Casey Horner on Unsplash",
-      creditUrl: "https://unsplash.com/photos/c6227db76b6e",
-    },
-    {
-      id: "night",
-      url: "https://images.unsplash.com/photo-1419242902214-272b3f66ee7a?auto=format&fit=crop&w=1080&h=1920&q=80",
-      credit: "Photo by Vincentiu Solomon on Unsplash",
-      creditUrl: "https://unsplash.com/photos/272b3f66ee7a",
-    },
-    {
-      id: "flowers",
-      url: "https://images.unsplash.com/photo-1602874801007-bd458bb1b8b6?auto=format&fit=crop&w=1080&h=1920&q=80",
-      credit: "Photo by Joyce G on Unsplash",
-      creditUrl: "https://unsplash.com/photos/white-candle-on-clear-glass-holder-K_qZdxtsyrs",
-    },
-    {
-      id: "coffee",
-      url: "https://images.unsplash.com/photo-1495474472287-4d71bcdd2085?auto=format&fit=crop&w=1080&h=1920&q=80",
-      credit: "Photo by Nathan Dumlao on Unsplash",
-      creditUrl: "https://unsplash.com/photos/4d71bcdd2085",
-    },
-    {
-      id: "ocean",
-      url: "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1080&h=1920&q=80",
-      credit: "Photo by Sean Oulashin on Unsplash",
-      creditUrl: "https://unsplash.com/photos/b723cf961d3e",
+      id: "RhfikKdacBg",
+      url: "https://images.unsplash.com/photo-1770306938708-80070c245161?auto=format&fit=crop&w=1080&h=1920&q=80",
+      credit: "Photo by Taylor Friehl on Unsplash",
+      creditUrl: "https://unsplash.com/photos/view-of-a-snowy-field-through-large-windows-RhfikKdacBg",
     },
   ];
   const coverCache = new Map();
@@ -1935,6 +1930,27 @@
     renderStory();
   }
 
+  function thumbUrl(url) {
+    return url.replace("w=1080&h=1920", "w=180&h=320");
+  }
+
+  function showSwatchWhenLoaded(btn, url) {
+    btn.hidden = true;
+    const probe = new Image();
+    probe.onload = function () {
+      if (!probe.naturalWidth) {
+        btn.remove();
+        return;
+      }
+      btn.style.backgroundImage = "url('" + url.replace(/'/g, "%27") + "')";
+      btn.hidden = false;
+    };
+    probe.onerror = function () {
+      btn.remove();
+    };
+    probe.src = url;
+  }
+
   function initBgPicks() {
     els.bgPicks.innerHTML = "";
     UNSPLASH_PHOTOS.forEach(function (photo) {
@@ -1942,7 +1958,7 @@
       btn.type = "button";
       btn.className = "bg-swatch" + (photo.url ? "" : " solid") + (photo.id === "solid" ? " selected" : "");
       btn.title = photo.credit;
-      if (photo.url) btn.style.backgroundImage = "url('" + photo.url.replace("w=1080&h=1920", "w=180&h=320") + "')";
+      if (photo.url) showSwatchWhenLoaded(btn, thumbUrl(photo.url));
       else {
         btn.textContent = "Solid";
         btn.style.backgroundColor = els.solidColor ? els.solidColor.value : THEMES.blush.bg;
