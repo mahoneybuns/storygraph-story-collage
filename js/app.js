@@ -132,7 +132,7 @@
     },
   ];
   const coverCache = new Map();
-  const COVER_CACHE_VER = "v14";
+  const COVER_CACHE_VER = "v15";
   const COVER_STORE = "sg-cover-cache-" + COVER_CACHE_VER;
   let skipGoogle = false;
 
@@ -807,10 +807,21 @@
   function enrichInBackground(book) {
     openLibrarySearch(book).then(function (openLib) {
       applyVolume(book, openLib);
-      if (openLib.cover) book.coverUrl = openLib.cover;
-      rememberCover(book);
-      renderLibrary();
-      renderStory();
+      const finish = function () {
+        rememberCover(book);
+        renderLibrary();
+        renderStory();
+      };
+      if (book.coverUrl) {
+        finish();
+        return;
+      }
+      const candidates = (openLib.covers || []).slice();
+      if (openLib.cover && candidates.indexOf(openLib.cover) === -1) candidates.unshift(openLib.cover);
+      firstUsableCover(candidates).then(function (url) {
+        if (url) book.coverUrl = url;
+        finish();
+      });
     });
   }
 
@@ -822,11 +833,15 @@
       return Promise.resolve(book.coverUrl);
     }
     if (isAudioFormat(book) || !book.isbn) return fillCoverFromSearch(book);
-    book.coverUrl = openLibraryIsbn(book.isbn);
-    book.metaLoaded = true;
-    rememberCover(book);
-    enrichInBackground(book);
-    return Promise.resolve(book.coverUrl);
+    const isbnUrl = openLibraryIsbn(book.isbn);
+    return coverIsUsable(isbnUrl).then(function (ok) {
+      if (!ok) return fillCoverFromSearch(book);
+      book.coverUrl = isbnUrl;
+      book.metaLoaded = true;
+      rememberCover(book);
+      enrichInBackground(book);
+      return isbnUrl;
+    });
   }
 
   function isAudioFormat(book) {
@@ -864,18 +879,23 @@
       }
       return openLibrarySearch(book).then(function (openLib) {
         applyVolume(book, openLib);
-        const fromOl = openLib.cover || (openLib.covers && openLib.covers[0]) || "";
-        if (fromOl) {
-          book.coverUrl = fromOl;
-          book.metaLoaded = true;
-          rememberCover(book);
-          return fromOl;
-        }
-        return googlePrintCover(book).then(function (gurl) {
-          book.coverUrl = gurl || "";
-          book.metaLoaded = true;
-          rememberCover(book);
-          return book.coverUrl;
+        const candidates = (openLib.covers || []).slice();
+        if (openLib.cover && candidates.indexOf(openLib.cover) === -1) candidates.unshift(openLib.cover);
+        return firstUsableCover(candidates).then(function (fromOl) {
+          if (fromOl) {
+            book.coverUrl = fromOl;
+            book.metaLoaded = true;
+            rememberCover(book);
+            return fromOl;
+          }
+          return googlePrintCover(book).then(function (gurl) {
+            return coverIsUsable(gurl).then(function (ok) {
+              book.coverUrl = ok ? gurl : "";
+              book.metaLoaded = true;
+              rememberCover(book);
+              return book.coverUrl;
+            });
+          });
         });
       });
     });
@@ -1086,8 +1106,61 @@
       if (paleRatio > 0.7 || (paleRatio > 0.55 && stdev < 32) || (mean > 228 && stdev < 28)) {
         score -= 160;
       }
+      if (looksLikeRevealedPlaceholder(data, size)) score -= 240;
     } catch (error) {}
     return score;
+  }
+
+  function looksLikeRevealedPlaceholder(data, size) {
+    let peel = 0;
+    let peelN = 0;
+    const buckets = {};
+    let field = 0;
+    const peelX = Math.floor(size * 0.58);
+    const peelY = Math.floor(size * 0.28);
+    for (let y = 0; y < size; y += 1) {
+      for (let x = 0; x < size; x += 1) {
+        const i = (y * size + x) * 4;
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        const lum = (r + g + b) / 3;
+        const sat = Math.max(r, g, b) - Math.min(r, g, b);
+        if (x >= peelX && y <= peelY) {
+          peelN += 1;
+          if (lum > 200 && sat < 48) peel += 1;
+        } else {
+          field += 1;
+          const key = (r >> 4) + "," + (g >> 4) + "," + (b >> 4);
+          buckets[key] = (buckets[key] || 0) + 1;
+        }
+      }
+    }
+    let dominant = 0;
+    Object.keys(buckets).forEach(function (key) {
+      if (buckets[key] > dominant) dominant = buckets[key];
+    });
+    const peelRatio = peelN ? peel / peelN : 0;
+    const flatRatio = field ? dominant / field : 0;
+    return peelRatio > 0.22 && flatRatio > 0.42;
+  }
+
+  function coverIsUsable(url) {
+    if (!url) return Promise.resolve(false);
+    return scoreCover(url).then(function (scored) {
+      return scored.score > 0;
+    });
+  }
+
+  function firstUsableCover(urls) {
+    const list = urls || [];
+    function next(index) {
+      if (index >= list.length) return Promise.resolve("");
+      return coverIsUsable(list[index]).then(function (ok) {
+        return ok ? list[index] : next(index + 1);
+      });
+    }
+    return next(0);
   }
 
   function firstAuthor(authors) {
@@ -1261,10 +1334,13 @@
           .trim();
         const docs = ((data && data.docs) || [])
           .filter(function (doc) {
-            const hay = ((doc.title || "") + " " + (doc.subtitle || "")).toLowerCase();
-            if (/audiobook|audible/.test(hay)) return false;
-            const got = hay.replace(/[^a-z0-9]+/g, " ").trim();
+            const title = String(doc.title || "");
+            const hay = (title + " " + (doc.subtitle || "")).toLowerCase();
+            if (/audiobook|audible|boxed set|box set|omnibus|boxset/.test(hay)) return false;
+            if (/\//.test(title)) return false;
+            const got = title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
             if (want && got.indexOf(want.slice(0, 24)) === -1) return false;
+            if (want && got.length > want.length + 18) return false;
             const width = doc.cover_width || 0;
             const height = doc.cover_height || 0;
             if (width && height && width / height > 1.2) return false;
