@@ -5,9 +5,16 @@
     return Math.round((px * STORY.height) / 1920);
   }
 
+  function isPost() {
+    return STORY.height === 1080;
+  }
+
   function syncCanvasFormat() {
-    STORY.height = els.igFormat && els.igFormat.value === "post" ? 1080 : 1920;
-    if (els.viewport) els.viewport.classList.toggle("is-post", STORY.height === 1080);
+    const post = !!(els.igFormat && els.igFormat.value === "post");
+    STORY.height = post ? 1080 : 1920;
+    if (els.viewport) els.viewport.classList.toggle("is-post", post);
+    if (els.viewer) els.viewer.classList.toggle("is-post", post);
+    if (els.stage) els.stage.classList.toggle("is-post", post);
   }
   const THEMES = {
     parchment: { bg: "#f3e6d4", ink: "#2b1c16", muted: "#7a5c4d", accent: "#8f2d2a" },
@@ -49,6 +56,9 @@
     bgCredit: document.getElementById("bg-credit"),
     download: document.getElementById("download-btn"),
     strip: document.getElementById("story-strip"),
+    stage: document.getElementById("story-stage"),
+    viewer: document.getElementById("story-viewer"),
+    storyLoading: document.getElementById("story-loading"),
     viewport: document.getElementById("story-viewport"),
     prevStory: document.getElementById("prev-story"),
     nextStory: document.getElementById("next-story"),
@@ -201,7 +211,7 @@
   els.sort.addEventListener("change", function () {
     reorderSelection();
     renderLibrary();
-    renderStory();
+    presentStory();
   });
   els.perPage.addEventListener("change", renderStory);
   els.includeStats.addEventListener("change", renderStory);
@@ -693,35 +703,19 @@
       const card = document.createElement("button");
       card.type = "button";
       card.className = "book-card" + (state.selectedIds.indexOf(book.id) !== -1 ? " selected" : "");
+      card.dataset.id = book.id;
+      const coverHtml = coverBoxHtml(book);
       card.innerHTML =
-        '<div class="cover">' +
-        coverBoxHtml(book) +
+        '<div class="cover" data-html="' +
+        escapeHtml(coverHtml) +
+        '">' +
+        coverHtml +
         "</div><div class=\"meta\"><div class=\"title\">" +
         escapeHtml(book.title) +
         '</div><div class="author">' +
         escapeHtml(book.authors) +
         "</div></div>";
-      const coverImg = card.querySelector("img");
-      if (coverImg) {
-        coverImg.addEventListener("load", function () {
-          const width = coverImg.naturalWidth || 0;
-          const height = coverImg.naturalHeight || 0;
-          if (width >= 8 && height >= 8) return;
-          book.coverUrl = "";
-          book.coverGaveUp = true;
-          rememberCover(book);
-          renderLibrary();
-          renderStory();
-        });
-        coverImg.addEventListener("error", function () {
-          if (book.coverRetry) return;
-          book.coverRetry = true;
-          fillCoverFromSearch(book).then(function () {
-            renderLibrary();
-            renderStory();
-          });
-        });
-      }
+      watchCoverImage(book, card.querySelector("img"));
       card.addEventListener("click", function () {
         toggleBook(book.id);
       });
@@ -734,7 +728,7 @@
     if (at !== -1) state.selectedIds.splice(at, 1);
     else state.selectedIds.push(id);
     renderLibrary();
-    renderStory();
+    presentStory();
   }
 
   function addVisible() {
@@ -743,7 +737,47 @@
     });
     renderLibrary();
     maybeAutotitle();
-    renderStory();
+    presentStory();
+  }
+
+  function findBookCard(id) {
+    const cards = els.grid.children;
+    for (let i = 0; i < cards.length; i += 1) {
+      if (cards[i].dataset && cards[i].dataset.id === id) return cards[i];
+    }
+    return null;
+  }
+
+  function patchCover(book) {
+    const card = findBookCard(book.id);
+    if (!card) return;
+    const box = card.querySelector(".cover");
+    if (!box) return;
+    const html = coverBoxHtml(book);
+    if (box.dataset.html === html) return;
+    box.dataset.html = html;
+    box.innerHTML = html;
+    watchCoverImage(book, box.querySelector("img"));
+  }
+
+  function watchCoverImage(book, coverImg) {
+    if (!coverImg) return;
+    coverImg.addEventListener("load", function () {
+      const width = coverImg.naturalWidth || 0;
+      const height = coverImg.naturalHeight || 0;
+      if (width >= 8 && height >= 8) return;
+      book.coverUrl = "";
+      book.coverGaveUp = true;
+      rememberCover(book);
+      noteStoryCover(book);
+    });
+    coverImg.addEventListener("error", function () {
+      if (book.coverRetry) return;
+      book.coverRetry = true;
+      fillCoverFromSearch(book).then(function () {
+        noteStoryCover(book);
+      });
+    });
   }
 
   const coverWork = { queue: [], cursor: 0, inflight: 0 };
@@ -794,7 +828,7 @@
       function finishCover() {
         if (settled) return;
         settled = true;
-        coverFinished();
+        coverFinished(book);
       }
       const timer = window.setTimeout(function () {
         book.coverGaveUp = !book.coverUrl;
@@ -808,10 +842,7 @@
           if (book.coverUrl) book.coverGaveUp = false;
           const late = settled;
           finishCover();
-          if (late && book.coverUrl) {
-            renderLibrary();
-            renderStory();
-          }
+          if (late && book.coverUrl) noteStoryCover(book);
         },
         function () {
           window.clearTimeout(timer);
@@ -823,10 +854,9 @@
     }
   }
 
-  function coverFinished() {
+  function coverFinished(book) {
     coverWork.inflight -= 1;
-    renderLibrary();
-    renderStory();
+    noteStoryCover(book);
     pumpCovers();
   }
 
@@ -874,8 +904,7 @@
     function publish() {
       if (book.genres && book.genres.length) {
         rememberCover(book);
-        renderLibrary();
-        renderStory();
+        noteStoryMeta();
       }
     }
     function finish() {
@@ -883,8 +912,7 @@
       settled = true;
       book.metaSettled = true;
       rememberCover(book);
-      renderLibrary();
-      renderStory();
+      noteStoryMeta();
     }
     const fromStore = itunesMatches(book).then(function (match) {
       if (match) applyVolume(book, match);
@@ -927,8 +955,7 @@
       applyVolume(book, openLib);
       const finish = function () {
         rememberCover(book);
-        renderLibrary();
-        renderStory();
+        noteStoryCover(book);
       };
       if (book.coverUrl) {
         finish();
@@ -1706,17 +1733,19 @@
     const value = els.perPage ? els.perPage.value : "auto";
     if (value !== "auto") return Number(value);
     const options = [30, 24, 20, 16, 12, 9, 6, 4];
+    const floor = isPost() ? 200 : 250;
     for (let i = 0; i < options.length; i += 1) {
-      const grid = packGrid(options[i], 250);
-      if (grid && grid.cellH >= 250) return options[i];
+      const grid = packGrid(options[i], floor);
+      if (grid && grid.score != null && grid.cellH >= floor) return options[i];
     }
-    return 12;
+    return isPost() ? 9 : 12;
   }
 
   function packGrid(count, minCellH, bounds) {
-    const pad = bounds && bounds.pad != null ? bounds.pad : 32;
-    const bottom = bounds && bounds.bottom != null ? bounds.bottom : 56;
-    const top = bounds && bounds.top != null ? bounds.top : pad;
+    const post = isPost();
+    const pad = bounds && bounds.pad != null ? bounds.pad : post ? 68 : 32;
+    const bottom = bounds && bounds.bottom != null ? bounds.bottom : post ? 92 : 56;
+    const top = bounds && bounds.top != null ? bounds.top : post ? 64 : pad;
     const gap = count && count <= 9 ? 22 : 12;
     const areaW = STORY.width - pad * 2;
     const areaH = Math.max(200, STORY.height - top - bottom);
@@ -2064,7 +2093,77 @@
     return Math.round((sum / rated.length) * 100) / 100;
   }
 
+  const COVER_HOLD_MS = 5000;
+  let coverRefreshDeadline = 0;
+  let coverRefreshTimer = null;
+  let quietTimer = null;
+
+  function selectedCoversPending() {
+    return selectedBooks().some(function (book) {
+      return !book.metaLoaded && !book.coverGaveUp;
+    });
+  }
+
+  function setStoryLoading(on) {
+    if (els.stage) els.stage.classList.toggle("is-loading", !!on);
+    if (els.storyLoading) els.storyLoading.hidden = !on;
+  }
+
+  function presentStory() {
+    if (selectedCoversPending()) beginCoverHold();
+    else renderStory();
+  }
+
+  function beginCoverHold() {
+    if (!coverRefreshDeadline) {
+      coverRefreshDeadline = Date.now() + COVER_HOLD_MS;
+      setStoryLoading(true);
+    }
+    scheduleCoverFlush();
+  }
+
+  function scheduleCoverFlush() {
+    window.clearTimeout(coverRefreshTimer);
+    const remaining = Math.max(0, coverRefreshDeadline - Date.now());
+    const delay = selectedCoversPending() ? remaining : Math.min(remaining, 400);
+    coverRefreshTimer = window.setTimeout(function () {
+      coverRefreshTimer = null;
+      if (coverRefreshDeadline && selectedCoversPending() && Date.now() + 30 < coverRefreshDeadline) {
+        scheduleCoverFlush();
+        return;
+      }
+      coverRefreshDeadline = 0;
+      paintStory();
+    }, delay);
+  }
+
+  function noteStoryCover(book) {
+    if (book) patchCover(book);
+    if (book && state.selectedIds.indexOf(book.id) === -1) return;
+    if (coverRefreshDeadline) scheduleCoverFlush();
+    else quietStoryRefresh();
+  }
+
+  function noteStoryMeta() {
+    if (coverRefreshDeadline) scheduleCoverFlush();
+    else quietStoryRefresh();
+  }
+
+  function quietStoryRefresh() {
+    window.clearTimeout(quietTimer);
+    quietTimer = window.setTimeout(function () {
+      quietTimer = null;
+      if (coverRefreshDeadline) return;
+      paintStory();
+    }, 700);
+  }
+
   function renderStory() {
+    if (coverRefreshDeadline) return Promise.resolve();
+    return paintStory();
+  }
+
+  function paintStory() {
     syncCanvasFormat();
     const token = (renderToken += 1);
     const books = selectedBooks();
@@ -2084,55 +2183,101 @@
       (stats.length ? " + " + stats.length + " stats" : "");
 
     const keepIndex = state.slideIndex;
-
-    return Promise.all([loadBackground(), ensureThemeFont(theme)]).then(function () {
-      if (token !== renderToken) return;
-    els.strip.innerHTML = "";
-    const titlePhone = makePhone(1, totalSlides, "Title");
-    drawTitleSlide(titlePhone.canvas.getContext("2d"), title, books.length, theme, 1, totalSlides);
-    els.strip.appendChild(titlePhone.wrap);
-    showSlide(keepIndex, true);
-
-    let chain = Promise.resolve();
-    let pageNum = 2;
+    const jobs = [
+      Promise.resolve({
+        page: 1,
+        label: "Title",
+        draw: function (ctx) {
+          drawTitleSlide(ctx, title, books.length, theme, 1, totalSlides);
+        },
+      }),
+    ];
     pages.forEach(function (pageBooks, index) {
-      const coverPage = pageNum;
-      pageNum += 1;
-      chain = chain.then(function () {
-        if (token !== renderToken) return;
-        return Promise.all(
+      const coverPage = index + 2;
+      jobs.push(
+        Promise.all(
           pageBooks.map(function (book) {
             return loadCoverImage(book);
           })
         ).then(function (images) {
-          if (token !== renderToken) return;
-          const phone = makePhone(coverPage, totalSlides, "Covers " + (index + 1));
-          drawCoverSlide(phone.canvas.getContext("2d"), images, packGrid(pageBooks.length), theme, coverPage, totalSlides);
-          els.strip.appendChild(phone.wrap);
-          showSlide(keepIndex, true);
-        });
-      });
+          const grid = packGrid(pageBooks.length);
+          return {
+            page: coverPage,
+            label: "Covers " + (index + 1),
+            draw: function (ctx) {
+              drawCoverSlide(ctx, images, grid, theme, coverPage, totalSlides);
+            },
+          };
+        })
+      );
     });
-    stats.forEach(function (stat) {
-      const statPage = pageNum;
-      pageNum += 1;
-      chain = chain.then(function () {
-        if (token !== renderToken) return;
-        return Promise.all(
+    stats.forEach(function (stat, index) {
+      const statPage = 2 + pages.length + index;
+      jobs.push(
+        Promise.all(
           (stat.books || []).map(function (book) {
             return loadCoverImage(book);
           })
         ).then(function (images) {
-          if (token !== renderToken) return;
-          const phone = makePhone(statPage, totalSlides, stat.label);
-          stat.draw(phone.canvas.getContext("2d"), images, theme, statPage, totalSlides);
-          els.strip.appendChild(phone.wrap);
-          showSlide(keepIndex, true);
-        });
+          return {
+            page: statPage,
+            label: stat.label,
+            draw: function (ctx) {
+              stat.draw(ctx, images, theme, statPage, totalSlides);
+            },
+          };
+        })
+      );
+    });
+
+    return Promise.all([loadBackground(), ensureThemeFont(theme)].concat(jobs)).then(function (results) {
+      if (token !== renderToken) return;
+      commitSlides(results.slice(2), keepIndex);
+      setStoryLoading(false);
+    }, function () {
+      if (token !== renderToken) return;
+      setStoryLoading(false);
+    });
+  }
+
+  function slideKind(label) {
+    return String(label || "story")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-");
+  }
+
+  function commitSlides(slides, keepIndex) {
+    const existing = els.strip.querySelectorAll(".phone");
+    const reusable =
+      existing.length === slides.length &&
+      slides.every(function (slide, i) {
+        const canvas = existing[i].querySelector("canvas");
+        return (
+          existing[i].dataset.kind === slideKind(slide.label) &&
+          canvas &&
+          canvas.width === STORY.width &&
+          canvas.height === STORY.height
+        );
       });
+    if (reusable) {
+      slides.forEach(function (slide, i) {
+        const canvas = existing[i].querySelector("canvas");
+        slide.draw(canvas.getContext("2d"));
+        const caption = existing[i].querySelector(".phone-label");
+        if (caption) caption.textContent = slide.page + " / " + slides.length + " · " + slide.label;
+        canvas.setAttribute("aria-label", slide.label + " story " + slide.page + " of " + slides.length);
+      });
+      showSlide(keepIndex, true);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    slides.forEach(function (slide) {
+      const phone = makePhone(slide.page, slides.length, slide.label);
+      slide.draw(phone.canvas.getContext("2d"));
+      frag.appendChild(phone.wrap);
     });
-    return chain;
-    });
+    els.strip.replaceChildren(frag);
+    showSlide(keepIndex, true);
   }
 
   function currentTheme() {
@@ -2502,28 +2647,20 @@
 
   function drawPageMark(ctx, page, total, theme) {
     ctx.fillStyle = theme.muted;
-    ctx.font = fontUi(theme, 24);
     ctx.textAlign = "center";
+    if (isPost()) {
+      const size = Math.round(24 * (theme.size || 1));
+      ctx.font = fontTitleExact(theme, size);
+      ctx.fillText(page + " / " + total, STORY.width / 2, STORY.height - 30);
+      return;
+    }
+    ctx.font = fontUi(theme, 24);
     ctx.fillText(page + " / " + total, STORY.width / 2, STORY.height - Math.max(22, Math.round(uiCanvas(theme, 24) * 0.38)));
   }
 
   function drawRecapSlide(ctx, books, theme, page, total) {
     paintBase(ctx, theme, 2);
     ctx.textAlign = "center";
-    ctx.fillStyle = theme.accent;
-    ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText("THE RECAP", STORY.width / 2, vy(280));
-    ctx.fillStyle = theme.ink;
-    ctx.font = fontTitle(theme, 140);
-    ctx.fillText(String(books.length), STORY.width / 2, vy(480));
-    ctx.font = fontUi(theme, 36);
-    ctx.fillStyle = theme.muted;
-    ctx.fillText(
-      books.length === 1 ? "book" : "books",
-      STORY.width / 2,
-      vy(480) + Math.round(titleCanvas(theme, 140) * 0.28) + Math.round(uiCanvas(theme, 36) * 0.7)
-    );
-
     const avg = averageRating(books);
     const busy = busiestMonth(books);
     const author = topAuthor(books);
@@ -2540,7 +2677,48 @@
       }, 0);
       lines.push("About " + totalPages.toLocaleString() + " pages logged");
     }
-
+    const countLabel = books.length === 1 ? "book" : "books";
+    if (isPost()) {
+      const countSize = titleCanvas(theme, 148);
+      const labelSize = uiCanvas(theme, 30);
+      const lineSize = uiCanvas(theme, 26);
+      const lineGap = lineSize + 16;
+      const block = uiCanvas(theme, 20) + 28 + countSize + labelSize + 28 + lines.length * lineGap;
+      let y = Math.max(78, (STORY.height - block) / 2);
+      ctx.fillStyle = theme.accent;
+      ctx.font = fontUi(theme, 20, "500");
+      ctx.fillText("THE RECAP", STORY.width / 2, y);
+      y += countSize + 8;
+      ctx.fillStyle = theme.ink;
+      ctx.font = fontTitle(theme, 148);
+      ctx.fillText(String(books.length), STORY.width / 2, y);
+      y += labelSize + 6;
+      ctx.font = fontUi(theme, 30);
+      ctx.fillStyle = theme.muted;
+      ctx.fillText(countLabel, STORY.width / 2, y);
+      y += lineSize + 28;
+      ctx.fillStyle = theme.ink;
+      ctx.font = fontUi(theme, 26);
+      lines.forEach(function (line) {
+        ctx.fillText(line, STORY.width / 2, y);
+        y += lineGap;
+      });
+      drawPageMark(ctx, page, total, theme);
+      return;
+    }
+    ctx.fillStyle = theme.accent;
+    ctx.font = fontUi(theme, 22, "500");
+    ctx.fillText("THE RECAP", STORY.width / 2, vy(280));
+    ctx.fillStyle = theme.ink;
+    ctx.font = fontTitle(theme, 140);
+    ctx.fillText(String(books.length), STORY.width / 2, vy(480));
+    ctx.font = fontUi(theme, 36);
+    ctx.fillStyle = theme.muted;
+    ctx.fillText(
+      countLabel,
+      STORY.width / 2,
+      vy(480) + Math.round(titleCanvas(theme, 140) * 0.28) + Math.round(uiCanvas(theme, 36) * 0.7)
+    );
     ctx.fillStyle = theme.ink;
     ctx.font = fontUi(theme, 34);
     let y = vy(760);
@@ -2554,18 +2732,24 @@
 
   function drawFiveStarSlide(ctx, images, totalFive, theme, page, total) {
     paintBase(ctx, theme, 3);
+    const post = isPost();
     ctx.textAlign = "center";
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText("THE PERFECT SCORES", STORY.width / 2, vy(220));
+    ctx.fillText("THE PERFECT SCORES", STORY.width / 2, post ? 72 : vy(220));
     ctx.fillStyle = theme.ink;
-    ctx.font = fontTitle(theme, 72);
-    ctx.fillText("5-star books", STORY.width / 2, vy(310));
+    ctx.font = fontTitle(theme, post ? 64 : 72);
+    const headY = post ? 148 : vy(310);
+    ctx.fillText("5-star books", STORY.width / 2, headY);
     ctx.fillStyle = theme.muted;
-    ctx.font = fontUi(theme, 28);
-    const fiveSubY = vy(310) + Math.round(titleCanvas(theme, 72) * 0.55) + Math.round(uiCanvas(theme, 28) * 0.35);
+    ctx.font = fontUi(theme, post ? 24 : 28);
+    const fiveSubY = headY + Math.round(titleCanvas(theme, post ? 64 : 72) * 0.55) + Math.round(uiCanvas(theme, post ? 24 : 28) * 0.35);
     ctx.fillText(totalFive === 1 ? "1 perfect rating" : totalFive + " books you rated 4.75+", STORY.width / 2, fiveSubY);
-    const grid = packGrid(Math.max(images.length, 1), 0, { top: fiveSubY + 50, bottom: 70, pad: 48 });
+    const grid = packGrid(Math.max(images.length, 1), 0, {
+      top: fiveSubY + (post ? 28 : 50),
+      bottom: post ? 84 : 70,
+      pad: post ? 56 : 48,
+    });
     images.forEach(function (entry, i) {
       if (i >= images.length) return;
       const pos = coverCellOrigin(i, images.length, grid);
@@ -2576,22 +2760,25 @@
 
   function drawSpotlightSlide(ctx, entry, theme, page, total, copy) {
     paintBase(ctx, theme, 4);
+    const post = isPost();
     ctx.textAlign = "center";
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText(copy.kicker, STORY.width / 2, vy(240));
+    ctx.fillText(copy.kicker, STORY.width / 2, post ? 78 : vy(240));
     ctx.fillStyle = theme.ink;
-    ctx.font = fontTitle(theme, 78);
-    ctx.fillText(copy.headline, STORY.width / 2, vy(340));
-    const coverH = Math.min(vy(630), STORY.height - vy(400) - vy(260));
+    ctx.font = fontTitle(theme, post ? 64 : 78);
+    const headY = post ? 156 : vy(340);
+    ctx.fillText(copy.headline, STORY.width / 2, headY);
+    const coverTop = post ? headY + 36 : vy(400);
+    const coverH = Math.min(post ? 460 : vy(630), STORY.height - coverTop - (post ? 220 : vy(260)));
     const coverW = Math.round(coverH * (2 / 3));
     const coverX = (STORY.width - coverW) / 2;
-    drawCover(ctx, entry, coverX, vy(400), coverW, coverH, theme);
+    drawCover(ctx, entry, coverX, coverTop, coverW, coverH, theme);
     ctx.fillStyle = theme.ink;
-    ctx.font = fontTitle(theme, 44);
-    const titleLines = wrapText(ctx, entry && entry.book ? entry.book.title : "", 860);
-    let y = vy(400) + coverH + vy(70);
-    const titleGap = Math.round(titleCanvas(theme, 44) * 1.15);
+    ctx.font = fontTitle(theme, post ? 36 : 44);
+    const titleLines = wrapText(ctx, entry && entry.book ? entry.book.title : "", post ? 920 : 860);
+    let y = coverTop + coverH + (post ? 44 : vy(70));
+    const titleGap = Math.round(titleCanvas(theme, post ? 36 : 44) * 1.15);
     titleLines.slice(0, 3).forEach(function (line) {
       ctx.fillText(line, STORY.width / 2, y);
       y += titleGap;
@@ -2615,26 +2802,36 @@
       },
     };
     paintBase(ctx, theme, 5);
+    const post = isPost();
     ctx.textAlign = "center";
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText(opts.kicker, STORY.width / 2, vy(220));
+    ctx.fillText(opts.kicker, STORY.width / 2, post ? 64 : vy(220));
     ctx.fillStyle = theme.ink;
-    ctx.font = fontTitle(theme, 70);
-    ctx.fillText(opts.headline, STORY.width / 2, vy(310));
-    const pairY = vy(400);
-    const pairH = Math.min(vy(640), STORY.height - pairY - vy(180));
+    ctx.font = fontTitle(theme, post ? 56 : 70);
+    const headY = post ? 118 : vy(310);
+    ctx.fillText(opts.headline, STORY.width / 2, headY);
+    const labelSize = post ? Math.round(26 * (theme.size || 1)) : 0;
+    const pairY = post ? headY + Math.round(titleCanvas(theme, 56) * 0.3) + labelSize + 30 : vy(400);
+    const pairH = Math.min(post ? 480 : vy(640), STORY.height - pairY - (post ? 180 : vy(180)));
     const pairW = Math.round(pairH * (430 / 640));
-    drawPair(ctx, longEntry, longest, 90, pairY, pairW, pairH, opts.leftLabel, theme, opts.detail);
-    drawPair(ctx, shortEntry, shortest, STORY.width - 90 - pairW, pairY, pairW, pairH, opts.rightLabel, theme, opts.detail);
+    const side = post ? 64 : 90;
+    drawPair(ctx, longEntry, longest, side, pairY, pairW, pairH, opts.leftLabel, theme, opts.detail);
+    drawPair(ctx, shortEntry, shortest, STORY.width - side - pairW, pairY, pairW, pairH, opts.rightLabel, theme, opts.detail);
     drawPageMark(ctx, page, total, theme);
   }
 
   function drawPair(ctx, entry, book, x, y, w, h, label, theme, detailFn) {
     ctx.textAlign = "center";
     ctx.fillStyle = theme.muted;
-    ctx.font = fontUi(theme, 26);
-    ctx.fillText(label, x + w / 2, y - 18);
+    if (isPost()) {
+      const labelSize = Math.round(26 * (theme.size || 1));
+      ctx.font = fontTitleExact(theme, labelSize);
+      ctx.fillText(label, x + w / 2, y - 12);
+    } else {
+      ctx.font = fontUi(theme, 26);
+      ctx.fillText(label, x + w / 2, y - 18);
+    }
     drawCover(ctx, entry, x, y, w, h, theme);
     ctx.fillStyle = theme.ink;
     ctx.font = fontTitle(theme, 34);
@@ -2674,28 +2871,33 @@
 
   function drawWaitingSlide(ctx, headline, note, theme, page, total) {
     paintBase(ctx, theme, 7);
+    const post = isPost();
     ctx.textAlign = "center";
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText("THE BREAKDOWN", STORY.width / 2, vy(220));
+    ctx.fillText("THE BREAKDOWN", STORY.width / 2, post ? STORY.height / 2 - 80 : vy(220));
     ctx.fillStyle = theme.ink;
-    ctx.font = fontTitle(theme, 76);
-    ctx.fillText(headline, STORY.width / 2, vy(340));
+    ctx.font = fontTitle(theme, post ? 68 : 76);
+    ctx.fillText(headline, STORY.width / 2, post ? STORY.height / 2 : vy(340));
     ctx.fillStyle = theme.muted;
     ctx.font = fontUi(theme, 28);
-    ctx.fillText(note, STORY.width / 2, vy(440));
+    ctx.fillText(note, STORY.width / 2, post ? STORY.height / 2 + 70 : vy(440));
     drawPageMark(ctx, page, total, theme);
   }
 
   function drawPieSlide(ctx, headline, items, theme, page, total) {
     paintBase(ctx, theme, 7);
+    const post = isPost();
     ctx.textAlign = "center";
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText("THE BREAKDOWN", STORY.width / 2, vy(200));
+    const kickerY = post ? 76 : vy(200);
+    ctx.fillText("THE BREAKDOWN", STORY.width / 2, kickerY);
     ctx.fillStyle = theme.ink;
-    ctx.font = fontTitle(theme, 76);
-    const headY = vy(200) + Math.round(uiCanvas(theme, 22) * 0.45) + Math.round(titleCanvas(theme, 76) * 0.85);
+    ctx.font = fontTitle(theme, post ? 64 : 76);
+    const headY = post
+      ? kickerY + Math.round(titleCanvas(theme, 64) * 0.95) + 12
+      : vy(200) + Math.round(uiCanvas(theme, 22) * 0.45) + Math.round(titleCanvas(theme, 76) * 0.85);
     ctx.fillText(headline, STORY.width / 2, headY);
 
     const sum = items.reduce(function (n, item) {
@@ -2707,25 +2909,25 @@
         return item.count;
       })
     );
-    const colW = 430;
-    const colGap = 52;
-    const nameSpec = 40;
-    const metaSpec = 28;
+    const colW = post ? Math.min(460, Math.floor((STORY.width - 140) / 2)) : 430;
+    const colGap = post ? 36 : 52;
+    const nameSpec = post ? 34 : 40;
+    const metaSpec = post ? 24 : 28;
     const nameH = titleCanvas(theme, nameSpec);
     const metaH = titleCanvas(theme, metaSpec);
-    const rowH = nameH + metaH + 52;
+    const rowH = nameH + metaH + (post ? 12 : 52);
     const cols = items.length <= 1 ? 1 : 2;
     const leftN = cols === 1 ? items.length : Math.ceil(items.length / 2);
     const legendRows = Math.max(1, leftN);
-    const legendBottom = STORY.height - Math.max(96, uiCanvas(theme, 24) + 40);
+    const legendBottom = STORY.height - (post ? 148 : Math.max(96, uiCanvas(theme, 24) + 40));
     const legendY = legendBottom - legendRows * rowH;
-    const pieTop = headY + Math.round(titleCanvas(theme, 76) * 0.25) + 24;
-    const pieBottom = legendY - 28;
+    const pieTop = headY + Math.round(titleCanvas(theme, post ? 64 : 76) * 0.25) + (post ? 16 : 24);
+    const pieBottom = legendY - (post ? 18 : 28);
     const cx = STORY.width / 2;
     const cy = (pieTop + pieBottom) / 2;
     const radius = Math.max(
-      vy(160),
-      Math.min(STORY.width / 2 - 56, (pieBottom - pieTop) / 2)
+      72,
+      Math.min(STORY.width / 2 - (post ? 150 : 56), (pieBottom - pieTop) / 2, post ? 250 : STORY.width / 2 - 56)
     );
     const inner = Math.round(radius * 0.54);
     let angle = -Math.PI / 2;
@@ -2804,33 +3006,39 @@
 
   function drawBarsSlide(ctx, headline, items, theme, page, total) {
     paintBase(ctx, theme, 6);
+    const post = isPost();
     ctx.textAlign = "center";
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText("THE BREAKDOWN", STORY.width / 2, vy(240));
+    const kickerY = post ? 72 : vy(240);
+    ctx.fillText("THE BREAKDOWN", STORY.width / 2, kickerY);
     ctx.fillStyle = theme.ink;
-    ctx.font = fontTitle(theme, 76);
-    ctx.fillText(headline, STORY.width / 2, vy(340));
+    ctx.font = fontTitle(theme, post ? 60 : 76);
+    const headY = post ? kickerY + titleCanvas(theme, 60) + 18 : vy(340);
+    ctx.fillText(headline, STORY.width / 2, headY);
     const max = items[0] ? items[0].count : 1;
     const colors = pieSliceColors(theme, items.length);
-    const nameBar = uiCanvas(theme, 30);
-    const metaBar = titleCanvas(theme, 28);
-    const barH = nameBar + metaBar + 36;
-    const barStep = barH + 28;
-    let y = vy(460);
+    const nameBar = uiCanvas(theme, post ? 22 : 30);
+    const metaBar = titleCanvas(theme, post ? 22 : 28);
+    const n = Math.max(items.length, 1);
+    const regionTop = headY + (post ? 28 : 48);
+    const regionBottom = STORY.height - (post ? 78 : 80);
+    const step = (regionBottom - regionTop) / n;
+    const barH = Math.min(nameBar + metaBar + (post ? 18 : 36), Math.max(46, step - 12));
+    let y = regionTop + Math.max(0, (step - barH) / 2);
     items.forEach(function (item, i) {
-      const barW = 180 + (700 * item.count) / max;
+      const barW = (post ? 140 : 180) + ((post ? 760 : 700) * item.count) / max;
       const fill = colors[i];
-      roundRect(ctx, 140, y, barW, barH, 18);
+      roundRect(ctx, post ? 72 : 140, y, Math.min(barW, STORY.width - (post ? 144 : 180)), barH, 18);
       ctx.fillStyle = fill;
       ctx.fill();
       ctx.fillStyle = inkOn(fill, theme);
       ctx.textAlign = "left";
-      ctx.font = fontUi(theme, 30);
-      ctx.fillText(item.name, 164, y + 12 + nameBar * 0.78);
-      ctx.font = fontTitle(theme, 28);
-      ctx.fillText(item.count === 1 ? "1 book" : item.count + " books", 164, y + 18 + nameBar + metaBar * 0.8);
-      y += barStep;
+      ctx.font = fontUi(theme, post ? 22 : 30);
+      ctx.fillText(item.name, (post ? 96 : 164), y + 12 + nameBar * 0.78);
+      ctx.font = fontTitle(theme, post ? 22 : 28);
+      ctx.fillText(item.count === 1 ? "1 book" : item.count + " books", (post ? 96 : 164), y + 18 + nameBar + metaBar * 0.8);
+      y += step;
     });
     drawPageMark(ctx, page, total, theme);
   }
@@ -2838,9 +3046,36 @@
   function drawTitleSlide(ctx, title, count, theme, page, total) {
     paintBase(ctx, theme, 1);
     ctx.textAlign = "center";
+    const kicker = state.source === "goodreads" ? "FROM GOODREADS" : "FROM STORYGRAPH";
+    const countLine = count === 1 ? "1 book" : count + " books";
+    if (isPost()) {
+      ctx.font = fontTitle(theme, 128);
+      const lines = wrapText(ctx, title, 920).slice(0, 3);
+      const titleSize = titleCanvas(theme, 128);
+      const titleGap = Math.round(titleSize * 1.02);
+      const kickerSize = uiCanvas(theme, 22);
+      const countSize = uiCanvas(theme, 30);
+      const block = kickerSize + 26 + lines.length * titleGap + 12 + countSize;
+      let y = (STORY.height - block) / 2 + kickerSize * 0.75;
+      ctx.fillStyle = theme.accent;
+      ctx.font = fontUi(theme, 22, "500");
+      ctx.fillText(kicker, STORY.width / 2, y);
+      y += titleSize + 18;
+      ctx.fillStyle = theme.ink;
+      ctx.font = fontTitle(theme, 128);
+      lines.forEach(function (line) {
+        ctx.fillText(line, STORY.width / 2, y);
+        y += titleGap;
+      });
+      ctx.fillStyle = theme.muted;
+      ctx.font = fontUi(theme, 30);
+      ctx.fillText(countLine, STORY.width / 2, y + 4);
+      drawPageMark(ctx, page, total, theme);
+      return;
+    }
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText(state.source === "goodreads" ? "FROM GOODREADS" : "FROM STORYGRAPH", STORY.width / 2, vy(760));
+    ctx.fillText(kicker, STORY.width / 2, vy(760));
     ctx.fillStyle = theme.ink;
     ctx.font = fontTitle(theme, 108);
     const lines = wrapText(ctx, title, 900);
@@ -2852,7 +3087,7 @@
     });
     ctx.fillStyle = theme.muted;
     ctx.font = fontUi(theme, 32);
-    ctx.fillText(count === 1 ? "1 book" : count + " books", STORY.width / 2, y + 20);
+    ctx.fillText(countLine, STORY.width / 2, y + 20);
     drawPageMark(ctx, page, total, theme);
   }
 
@@ -2957,10 +3192,17 @@
     return lines;
   }
 
+  const drawnCovers = new Map();
+
   function loadCoverImage(book) {
     return new Promise(function (resolve) {
       if (!book.coverUrl) {
         resolve({ book: book, image: null });
+        return;
+      }
+      const cached = drawnCovers.get(book.coverUrl);
+      if (cached) {
+        resolve({ book: book, image: cached });
         return;
       }
       let done = false;
@@ -2968,6 +3210,7 @@
         if (done) return;
         done = true;
         window.clearTimeout(timer);
+        if (image) drawnCovers.set(book.coverUrl, image);
         resolve({ book: book, image: image || null });
       };
       const timer = window.setTimeout(function () {

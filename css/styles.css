@@ -378,12 +378,59 @@ input[type="color"] {
   margin-bottom: 12px;
 }
 
+.story-stage {
+  position: relative;
+  min-height: 540px;
+}
+
+.story-stage.is-post {
+  min-height: 460px;
+}
+
+.story-stage.is-loading .story-viewer {
+  visibility: hidden;
+}
+
+.story-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 14px;
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+
+.story-loading p {
+  margin: 0;
+}
+
+.spinner {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 3px solid rgba(143, 45, 42, 0.16);
+  border-top-color: var(--accent);
+  animation: spin 0.75s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .story-viewer {
   display: grid;
   grid-template-columns: auto minmax(0, 280px) auto;
   gap: 10px;
   align-items: center;
   justify-content: center;
+}
+
+.story-viewer.is-post {
+  grid-template-columns: auto minmax(0, 420px) auto;
 }
 
 .story-viewport {
@@ -408,7 +455,8 @@ input[type="color"] {
 }
 
 .phone.is-post {
-  flex-basis: 280px;
+  flex: 0 0 420px;
+  width: 420px;
 }
 
 .phone {
@@ -467,5 +515,9 @@ input[type="color"] {
 
   .composer {
     position: static;
+  }
+
+  .story-viewer.is-post {
+    grid-template-columns: auto minmax(0, 1fr) auto;
   }
 }
