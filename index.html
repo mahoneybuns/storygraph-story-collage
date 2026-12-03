@@ -176,12 +176,18 @@
           <div class="bg-picks" id="bg-picks"></div>
           <p class="hint" id="bg-credit">Solid color (no photo).</p>
           <p class="hint" id="slide-summary"></p>
-          <div class="story-viewer">
-            <button type="button" class="story-nav" id="prev-story" aria-label="Previous story">‹</button>
-            <div class="story-viewport" id="story-viewport">
-              <div class="story-track" id="story-strip"></div>
+          <div class="story-stage" id="story-stage">
+            <div class="story-loading" id="story-loading" hidden role="status">
+              <div class="spinner" aria-hidden="true"></div>
+              <p>Loading covers…</p>
             </div>
-            <button type="button" class="story-nav" id="next-story" aria-label="Next story">›</button>
+            <div class="story-viewer" id="story-viewer">
+              <button type="button" class="story-nav" id="prev-story" aria-label="Previous story">‹</button>
+              <div class="story-viewport" id="story-viewport">
+                <div class="story-track" id="story-strip"></div>
+              </div>
+              <button type="button" class="story-nav" id="next-story" aria-label="Next story">›</button>
+            </div>
           </div>
           <p class="hint preview-hint" id="slide-caption">Swipe or use the arrows. Upload in this order: title, covers, then stats.</p>
         </section>
