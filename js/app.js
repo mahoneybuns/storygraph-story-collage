@@ -42,6 +42,7 @@
     selectVisible: document.getElementById("select-visible"),
     clear: document.getElementById("clear-selection"),
     title: document.getElementById("story-title"),
+    readingGoal: document.getElementById("reading-goal"),
     fontFamily: document.getElementById("font-family"),
     textSize: document.getElementById("text-size"),
     textColor: document.getElementById("text-color"),
@@ -253,6 +254,20 @@
   els.title.addEventListener("focus", function () {
     els.title.dataset.touched = "1";
   });
+  if (els.readingGoal) {
+    try {
+      const savedGoal = localStorage.getItem("shelfreview-reading-goal");
+      if (savedGoal && /^\d+$/.test(savedGoal)) els.readingGoal.value = savedGoal;
+    } catch (error) {}
+    els.readingGoal.addEventListener("input", function () {
+      const goal = readingGoal();
+      try {
+        if (goal) localStorage.setItem("shelfreview-reading-goal", String(goal));
+        else localStorage.removeItem("shelfreview-reading-goal");
+      } catch (error) {}
+      rerenderSoon();
+    });
+  }
   els.selectVisible.addEventListener("click", addVisible);
   els.clear.addEventListener("click", function () {
     state.selectedIds = [];
@@ -1724,6 +1739,9 @@
   }
 
   let renderToken = 0;
+  let goalBarAnim = null;
+  let goalBarFrame = 0;
+  let titleSlideDraw = null;
 
   function coverAspect() {
     return 2 / 3;
@@ -2268,6 +2286,7 @@
         canvas.setAttribute("aria-label", slide.label + " story " + slide.page + " of " + slides.length);
       });
       showSlide(keepIndex, true);
+      rememberTitleDraw(slides);
       return;
     }
     const frag = document.createDocumentFragment();
@@ -2278,6 +2297,44 @@
     });
     els.strip.replaceChildren(frag);
     showSlide(keepIndex, true);
+    rememberTitleDraw(slides);
+  }
+
+  function rememberTitleDraw(slides) {
+    titleSlideDraw = slides[0] && slides[0].label === "Title" ? slides[0].draw : null;
+    pumpGoalBar();
+  }
+
+  function titleCanvasEl() {
+    if (!els.strip) return null;
+    const phone = els.strip.querySelector('.phone[data-kind="title"]') || els.strip.querySelector(".phone");
+    return phone ? phone.querySelector("canvas") : null;
+  }
+
+  function settleGoalBar() {
+    if (!goalBarAnim || goalBarAnim.done) return;
+    goalBarAnim.done = true;
+    window.cancelAnimationFrame(goalBarFrame);
+    const canvas = titleCanvasEl();
+    if (canvas && titleSlideDraw) titleSlideDraw(canvas.getContext("2d"));
+  }
+
+  function pumpGoalBar() {
+    window.cancelAnimationFrame(goalBarFrame);
+    if (!goalBarAnim || goalBarAnim.done) return;
+    function tick() {
+      if (!goalBarAnim || goalBarAnim.done) return;
+      const canvas = titleCanvasEl();
+      if (canvas && titleSlideDraw) titleSlideDraw(canvas.getContext("2d"));
+      if (!goalBarAnim || goalBarAnim.done) return;
+      if (performance.now() - goalBarAnim.start < goalBarAnim.duration) {
+        goalBarFrame = window.requestAnimationFrame(tick);
+      } else {
+        goalBarAnim.done = true;
+        if (canvas && titleSlideDraw) titleSlideDraw(canvas.getContext("2d"));
+      }
+    }
+    goalBarFrame = window.requestAnimationFrame(tick);
   }
 
   function currentTheme() {
@@ -3043,51 +3100,124 @@
     drawPageMark(ctx, page, total, theme);
   }
 
+  function readingGoal() {
+    if (!els.readingGoal) return 0;
+    const n = parseInt(els.readingGoal.value, 10);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(n, 9999);
+  }
+
+  function noteGoalBar(count, goal) {
+    if (!goal) {
+      goalBarAnim = null;
+      window.cancelAnimationFrame(goalBarFrame);
+      return;
+    }
+    const key = count + ":" + goal;
+    if (goalBarAnim && goalBarAnim.key === key) return;
+    const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduce || count <= 0) {
+      goalBarAnim = { key: key, done: true };
+      return;
+    }
+    goalBarAnim = { key: key, start: performance.now(), duration: 900, done: false };
+  }
+
+  function goalFill(count, goal) {
+    const target = Math.max(0, Math.min(1, count / goal));
+    if (!goalBarAnim || goalBarAnim.done || goalBarAnim.key !== count + ":" + goal) return target;
+    const t = Math.min(1, (performance.now() - goalBarAnim.start) / goalBarAnim.duration);
+    if (t >= 1) {
+      goalBarAnim.done = true;
+      return target;
+    }
+    return target * (1 - Math.pow(1 - t, 3));
+  }
+
+  function drawCountCluster(ctx, theme, count, goal, heroY) {
+    const post = isPost();
+    const captionPx = post ? 28 : 34;
+    const captionSize = uiCanvas(theme, captionPx);
+    const barH = post ? 16 : 20;
+    const barW = post ? 440 : 560;
+    const words = (count === 1 ? "book" : "books") + (goal ? " of " + goal : "");
+    const captionY = heroY + Math.round(captionSize * 0.92) + (post ? 16 : 28);
+    ctx.textAlign = "center";
+    ctx.fillStyle = theme.muted;
+    ctx.font = fontUi(theme, captionPx);
+    ctx.fillText(words, STORY.width / 2, captionY);
+    if (!goal) return;
+    const barTop = captionY + (post ? 22 : 30);
+    const x = (STORY.width - barW) / 2;
+    const ratio = goalFill(count, goal);
+    roundRect(ctx, x, barTop, barW, barH, barH / 2);
+    ctx.save();
+    ctx.globalAlpha = 0.22;
+    ctx.fillStyle = theme.ink;
+    ctx.fill();
+    ctx.restore();
+    let fillW = barW * ratio;
+    if (ratio > 0 && goalBarAnim && goalBarAnim.done) fillW = Math.max(barH, fillW);
+    if (fillW > 0.5) {
+      ctx.save();
+      roundRect(ctx, x, barTop, barW, barH, barH / 2);
+      ctx.clip();
+      ctx.fillStyle = theme.accent;
+      ctx.fillRect(x, barTop, fillW, barH);
+      ctx.restore();
+    }
+  }
+
   function drawTitleSlide(ctx, title, count, theme, page, total) {
     paintBase(ctx, theme, 1);
     ctx.textAlign = "center";
-    const kicker = state.source === "goodreads" ? "FROM GOODREADS" : "FROM STORYGRAPH";
-    const countLine = count === 1 ? "1 book" : count + " books";
-    if (isPost()) {
-      ctx.font = fontTitle(theme, 128);
-      const lines = wrapText(ctx, title, 920).slice(0, 3);
-      const titleSize = titleCanvas(theme, 128);
-      const titleGap = Math.round(titleSize * 1.02);
-      const kickerSize = uiCanvas(theme, 22);
-      const countSize = uiCanvas(theme, 30);
-      const block = kickerSize + 26 + lines.length * titleGap + 12 + countSize;
-      let y = (STORY.height - block) / 2 + kickerSize * 0.75;
-      ctx.fillStyle = theme.accent;
-      ctx.font = fontUi(theme, 22, "500");
-      ctx.fillText(kicker, STORY.width / 2, y);
-      y += titleSize + 18;
-      ctx.fillStyle = theme.ink;
-      ctx.font = fontTitle(theme, 128);
-      lines.forEach(function (line) {
-        ctx.fillText(line, STORY.width / 2, y);
-        y += titleGap;
-      });
-      ctx.fillStyle = theme.muted;
-      ctx.font = fontUi(theme, 30);
-      ctx.fillText(countLine, STORY.width / 2, y + 4);
-      drawPageMark(ctx, page, total, theme);
-      return;
-    }
+    const post = isPost();
+    const goal = readingGoal();
+    const titlePx = post ? 120 : 108;
+    const heroPx = post ? 188 : 240;
+    ctx.font = fontTitle(theme, titlePx);
+    const lines = wrapText(ctx, title, post ? 920 : 900).slice(0, 3);
+    const titleSize = titleCanvas(theme, titlePx);
+    const heroSize = titleCanvas(theme, heroPx);
+    const kickerSize = uiCanvas(theme, 22);
+    const captionSize = uiCanvas(theme, post ? 28 : 34);
+    const barH = post ? 16 : 20;
+    const kickerAscent = Math.round(kickerSize * 0.75);
+    const titleAscent = Math.round(titleSize * 0.78);
+    const heroAscent = Math.round(heroSize * 0.76);
+    const kickerToTitle = Math.round(kickerSize * 0.3) + titleAscent + (post ? 14 : 26);
+    const titleToTitle = Math.round(titleSize * 1.05);
+    const titleToHero = Math.round(titleSize * 0.16) + heroAscent + (post ? 6 : 12);
+    const afterHero =
+      Math.round(captionSize * 0.92) + (post ? 16 : 28) + (goal ? (post ? 22 : 30) + barH : 0);
+    const stack =
+      kickerAscent +
+      kickerToTitle +
+      Math.max(0, lines.length - 1) * titleToTitle +
+      titleToHero +
+      afterHero;
+    let kickerY = (STORY.height - stack) / 2 + kickerAscent;
+    const minKicker = post ? 56 : 120;
+    if (kickerY < minKicker) kickerY = minKicker;
+
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText(kicker, STORY.width / 2, vy(760));
+    ctx.fillText("shelfreview.net", STORY.width / 2, kickerY);
+
+    let titleY = kickerY + kickerToTitle;
     ctx.fillStyle = theme.ink;
-    ctx.font = fontTitle(theme, 108);
-    const lines = wrapText(ctx, title, 900);
-    let y = vy(900);
-    const titleGap = Math.round(titleCanvas(theme, 108) * 1.08);
-    lines.slice(0, 3).forEach(function (line) {
-      ctx.fillText(line, STORY.width / 2, y);
-      y += titleGap;
+    ctx.font = fontTitle(theme, titlePx);
+    lines.forEach(function (line, index) {
+      ctx.fillText(line, STORY.width / 2, titleY);
+      if (index < lines.length - 1) titleY += titleToTitle;
     });
-    ctx.fillStyle = theme.muted;
-    ctx.font = fontUi(theme, 32);
-    ctx.fillText(countLine, STORY.width / 2, y + 20);
+
+    const heroY = titleY + titleToHero;
+    ctx.fillStyle = theme.accent;
+    ctx.font = fontTitle(theme, heroPx);
+    ctx.fillText(String(count), STORY.width / 2, heroY);
+    noteGoalBar(count, goal);
+    drawCountCluster(ctx, theme, count, goal, heroY);
     drawPageMark(ctx, page, total, theme);
   }
 
@@ -3247,6 +3377,7 @@
   }
 
   function downloadStory() {
+    settleGoalBar();
     const canvases = els.strip.querySelectorAll("canvas");
     if (!canvases.length) return;
     const slug = (els.title.value || "storygraph-stories").toLowerCase().replace(/[^a-z0-9]+/g, "-") || "storygraph-stories";
