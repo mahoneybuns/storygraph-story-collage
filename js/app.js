@@ -1739,9 +1739,12 @@
   }
 
   let renderToken = 0;
-  let goalBarAnim = null;
-  let goalBarFrame = 0;
-  let titleSlideDraw = null;
+  let slideDraws = [];
+  let motion = null;
+  let motionFrame = 0;
+  let drawingIndex = -1;
+  let titleKey = "";
+  const MOTION_MS = 1200;
 
   function coverAspect() {
     return 2 / 3;
@@ -2264,7 +2267,131 @@
       .replace(/[^a-z0-9]+/g, "-");
   }
 
+  function prefersReducedMotion() {
+    return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  function easeOut(u) {
+    const t = Math.max(0, Math.min(1, u));
+    return 1 - Math.pow(1 - t, 3);
+  }
+
+  function motionLinear() {
+    if (prefersReducedMotion()) return 1;
+    if (!motion || motion.done || drawingIndex !== motion.index) return 1;
+    return Math.max(0, Math.min(1, (performance.now() - motion.start) / motion.duration));
+  }
+
+  function animP() {
+    const u = motionLinear();
+    return u >= 1 ? 1 : easeOut(u);
+  }
+
+  function delayedP(start) {
+    const u = motionLinear();
+    if (u >= 1) return 1;
+    const local = (u - start) / (1 - start);
+    if (local <= 0) return 0;
+    if (local >= 1) return 1;
+    return easeOut(local);
+  }
+
+  function revealAt(i, count) {
+    const u = motionLinear();
+    if (u >= 1) return 1;
+    const span = 0.55;
+    const start = count <= 1 ? 0 : (i / (count - 1)) * span;
+    const local = (u - start) / (1 - span);
+    if (local <= 0) return 0;
+    if (local >= 1) return 1;
+    return easeOut(local);
+  }
+
+  function fadeUp(ctx, t, dy, draw) {
+    if (t <= 0.001) return;
+    if (t >= 0.999) {
+      draw();
+      return;
+    }
+    ctx.save();
+    ctx.globalAlpha *= t;
+    ctx.translate(0, (1 - t) * dy);
+    draw();
+    ctx.restore();
+  }
+
+  function shownInt(n) {
+    if (animP() >= 1) return n;
+    return Math.round(n * animP());
+  }
+
+  function paintSlide(index) {
+    const draw = slideDraws[index];
+    const phone = els.strip.querySelectorAll(".phone")[index];
+    const canvas = phone && phone.querySelector("canvas");
+    if (!canvas || !draw) return;
+    drawingIndex = index;
+    draw(canvas.getContext("2d"));
+    drawingIndex = -1;
+  }
+
+  function settleMotion() {
+    if (!motion || motion.done) return;
+    const index = motion.index;
+    motion.done = true;
+    window.cancelAnimationFrame(motionFrame);
+    paintSlide(index);
+  }
+
+  function pumpMotion() {
+    window.cancelAnimationFrame(motionFrame);
+    if (!motion || motion.done) return;
+    function tick() {
+      if (!motion || motion.done) return;
+      paintSlide(motion.index);
+      if (!motion || motion.done) return;
+      if (performance.now() - motion.start < motion.duration) {
+        motionFrame = window.requestAnimationFrame(tick);
+      } else {
+        motion.done = true;
+        paintSlide(motion.index);
+      }
+    }
+    motionFrame = window.requestAnimationFrame(tick);
+  }
+
+  function armMotion(index, count) {
+    const i = Math.max(0, Math.min(index, Math.max(0, count - 1)));
+    window.cancelAnimationFrame(motionFrame);
+    if (prefersReducedMotion()) {
+      motion = { index: i, start: 0, duration: 0, done: true };
+      return;
+    }
+    motion = { index: i, start: performance.now(), duration: MOTION_MS, done: false };
+  }
+
+  function playSlide(index) {
+    if (!slideDraws.length) return;
+    const i = Math.max(0, Math.min(index, slideDraws.length - 1));
+    if (motion && !motion.done && motion.index !== i) settleMotion();
+    armMotion(i, slideDraws.length);
+    paintSlide(i);
+    if (motion && !motion.done) pumpMotion();
+  }
+
+  function beginTitleMotion(count, goal) {
+    const key = count + ":" + goal;
+    if (key === titleKey) return;
+    const first = titleKey === "";
+    titleKey = key;
+    if (first || state.slideIndex !== 0 || prefersReducedMotion()) return;
+    motion = { index: 0, start: performance.now(), duration: MOTION_MS, done: false };
+  }
+
   function commitSlides(slides, keepIndex) {
+    slideDraws = slides.map(function (slide) {
+      return slide.draw;
+    });
     const existing = els.strip.querySelectorAll(".phone");
     const reusable =
       existing.length === slides.length &&
@@ -2280,61 +2407,43 @@
     if (reusable) {
       slides.forEach(function (slide, i) {
         const canvas = existing[i].querySelector("canvas");
+        drawingIndex = i;
         slide.draw(canvas.getContext("2d"));
+        drawingIndex = -1;
         const caption = existing[i].querySelector(".phone-label");
         if (caption) caption.textContent = slide.page + " / " + slides.length + " · " + slide.label;
         canvas.setAttribute("aria-label", slide.label + " story " + slide.page + " of " + slides.length);
       });
       showSlide(keepIndex, true);
-      rememberTitleDraw(slides);
+      if (motion && !motion.done) pumpMotion();
       return;
     }
+    const nextIndex = Math.max(0, Math.min(keepIndex, slides.length - 1));
+    const nextKind = slides[nextIndex] ? slideKind(slides[nextIndex].label) : "";
+    const prevPhone = existing[nextIndex];
+    const prevKind = prevPhone ? prevPhone.dataset.kind : "";
+    const prevCanvas = prevPhone && prevPhone.querySelector("canvas");
+    const formatChanged = !!(
+      prevCanvas &&
+      (prevCanvas.width !== STORY.width || prevCanvas.height !== STORY.height)
+    );
+    const replay = !existing.length || formatChanged || nextKind !== prevKind;
+    if (replay) armMotion(nextIndex, slides.length);
     const frag = document.createDocumentFragment();
-    slides.forEach(function (slide) {
+    slides.forEach(function (slide, i) {
       const phone = makePhone(slide.page, slides.length, slide.label);
+      drawingIndex = i;
       slide.draw(phone.canvas.getContext("2d"));
+      drawingIndex = -1;
       frag.appendChild(phone.wrap);
     });
     els.strip.replaceChildren(frag);
     showSlide(keepIndex, true);
-    rememberTitleDraw(slides);
-  }
-
-  function rememberTitleDraw(slides) {
-    titleSlideDraw = slides[0] && slides[0].label === "Title" ? slides[0].draw : null;
-    pumpGoalBar();
-  }
-
-  function titleCanvasEl() {
-    if (!els.strip) return null;
-    const phone = els.strip.querySelector('.phone[data-kind="title"]') || els.strip.querySelector(".phone");
-    return phone ? phone.querySelector("canvas") : null;
-  }
-
-  function settleGoalBar() {
-    if (!goalBarAnim || goalBarAnim.done) return;
-    goalBarAnim.done = true;
-    window.cancelAnimationFrame(goalBarFrame);
-    const canvas = titleCanvasEl();
-    if (canvas && titleSlideDraw) titleSlideDraw(canvas.getContext("2d"));
-  }
-
-  function pumpGoalBar() {
-    window.cancelAnimationFrame(goalBarFrame);
-    if (!goalBarAnim || goalBarAnim.done) return;
-    function tick() {
-      if (!goalBarAnim || goalBarAnim.done) return;
-      const canvas = titleCanvasEl();
-      if (canvas && titleSlideDraw) titleSlideDraw(canvas.getContext("2d"));
-      if (!goalBarAnim || goalBarAnim.done) return;
-      if (performance.now() - goalBarAnim.start < goalBarAnim.duration) {
-        goalBarFrame = window.requestAnimationFrame(tick);
-      } else {
-        goalBarAnim.done = true;
-        if (canvas && titleSlideDraw) titleSlideDraw(canvas.getContext("2d"));
-      }
+    if (replay && motion && !motion.done) motion.start = performance.now();
+    if (motion && !motion.done) {
+      if (replay) paintSlide(motion.index);
+      pumpMotion();
     }
-    goalBarFrame = window.requestAnimationFrame(tick);
   }
 
   function currentTheme() {
@@ -2616,6 +2725,7 @@
   function showSlide(index, instant) {
     const total = slideCount();
     if (!total) return;
+    const prev = state.slideIndex;
     state.slideIndex = Math.max(0, Math.min(index, total - 1));
     sizeSlides();
     if (instant) els.strip.classList.add("no-anim");
@@ -2633,6 +2743,7 @@
         els.strip.classList.remove("no-anim");
       });
     }
+    if (!instant && state.slideIndex !== prev) playSlide(state.slideIndex);
   }
 
   function bindSwipe(viewport) {
@@ -2744,20 +2855,28 @@
       let y = Math.max(78, (STORY.height - block) / 2);
       ctx.fillStyle = theme.accent;
       ctx.font = fontUi(theme, 20, "500");
-      ctx.fillText("THE RECAP", STORY.width / 2, y);
+      fadeUp(ctx, animP(), 16, function () {
+        ctx.fillText("THE RECAP", STORY.width / 2, y);
+      });
       y += countSize + 8;
       ctx.fillStyle = theme.ink;
       ctx.font = fontTitle(theme, 148);
-      ctx.fillText(String(books.length), STORY.width / 2, y);
+      fadeUp(ctx, delayedP(0.08), 22, function () {
+        ctx.fillText(String(shownInt(books.length)), STORY.width / 2, y);
+      });
       y += labelSize + 6;
       ctx.font = fontUi(theme, 30);
       ctx.fillStyle = theme.muted;
-      ctx.fillText(countLabel, STORY.width / 2, y);
+      fadeUp(ctx, delayedP(0.16), 14, function () {
+        ctx.fillText(countLabel, STORY.width / 2, y);
+      });
       y += lineSize + 28;
       ctx.fillStyle = theme.ink;
       ctx.font = fontUi(theme, 26);
-      lines.forEach(function (line) {
-        ctx.fillText(line, STORY.width / 2, y);
+      lines.forEach(function (line, i) {
+        fadeUp(ctx, revealAt(i, Math.max(lines.length, 1)), 16, function () {
+          ctx.fillText(line, STORY.width / 2, y);
+        });
         y += lineGap;
       });
       drawPageMark(ctx, page, total, theme);
@@ -2765,23 +2884,31 @@
     }
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText("THE RECAP", STORY.width / 2, vy(280));
+    fadeUp(ctx, animP(), 16, function () {
+      ctx.fillText("THE RECAP", STORY.width / 2, vy(280));
+    });
     ctx.fillStyle = theme.ink;
     ctx.font = fontTitle(theme, 140);
-    ctx.fillText(String(books.length), STORY.width / 2, vy(480));
+    fadeUp(ctx, delayedP(0.08), 22, function () {
+      ctx.fillText(String(shownInt(books.length)), STORY.width / 2, vy(480));
+    });
     ctx.font = fontUi(theme, 36);
     ctx.fillStyle = theme.muted;
-    ctx.fillText(
-      countLabel,
-      STORY.width / 2,
-      vy(480) + Math.round(titleCanvas(theme, 140) * 0.28) + Math.round(uiCanvas(theme, 36) * 0.7)
-    );
+    fadeUp(ctx, delayedP(0.16), 14, function () {
+      ctx.fillText(
+        countLabel,
+        STORY.width / 2,
+        vy(480) + Math.round(titleCanvas(theme, 140) * 0.28) + Math.round(uiCanvas(theme, 36) * 0.7)
+      );
+    });
     ctx.fillStyle = theme.ink;
     ctx.font = fontUi(theme, 34);
     let y = vy(760);
     const recapGap = uiCanvas(theme, 34) + 28;
-    lines.forEach(function (line) {
-      ctx.fillText(line, STORY.width / 2, y);
+    lines.forEach(function (line, i) {
+      fadeUp(ctx, revealAt(i, Math.max(lines.length, 1)), 16, function () {
+        ctx.fillText(line, STORY.width / 2, y);
+      });
       y += recapGap;
     });
     drawPageMark(ctx, page, total, theme);
@@ -2791,26 +2918,27 @@
     paintBase(ctx, theme, 3);
     const post = isPost();
     ctx.textAlign = "center";
-    ctx.fillStyle = theme.accent;
-    ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText("THE PERFECT SCORES", STORY.width / 2, post ? 72 : vy(220));
-    ctx.fillStyle = theme.ink;
-    ctx.font = fontTitle(theme, post ? 64 : 72);
     const headY = post ? 148 : vy(310);
-    ctx.fillText("5-star books", STORY.width / 2, headY);
-    ctx.fillStyle = theme.muted;
-    ctx.font = fontUi(theme, post ? 24 : 28);
     const fiveSubY = headY + Math.round(titleCanvas(theme, post ? 64 : 72) * 0.55) + Math.round(uiCanvas(theme, post ? 24 : 28) * 0.35);
-    ctx.fillText(totalFive === 1 ? "1 perfect rating" : totalFive + " books you rated 4.75+", STORY.width / 2, fiveSubY);
+    fadeUp(ctx, animP(), 16, function () {
+      ctx.fillStyle = theme.accent;
+      ctx.font = fontUi(theme, 22, "500");
+      ctx.fillText("THE PERFECT SCORES", STORY.width / 2, post ? 72 : vy(220));
+      ctx.fillStyle = theme.ink;
+      ctx.font = fontTitle(theme, post ? 64 : 72);
+      ctx.fillText("5-star books", STORY.width / 2, headY);
+      ctx.fillStyle = theme.muted;
+      ctx.font = fontUi(theme, post ? 24 : 28);
+      ctx.fillText(totalFive === 1 ? "1 perfect rating" : shownInt(totalFive) + " books you rated 4.75+", STORY.width / 2, fiveSubY);
+    });
     const grid = packGrid(Math.max(images.length, 1), 0, {
       top: fiveSubY + (post ? 28 : 50),
       bottom: post ? 84 : 70,
       pad: post ? 56 : 48,
     });
     images.forEach(function (entry, i) {
-      if (i >= images.length) return;
       const pos = coverCellOrigin(i, images.length, grid);
-      drawCover(ctx, entry, pos.x, pos.y, grid.cellW, grid.cellH, theme);
+      drawCoverRevealed(ctx, entry, pos.x, pos.y, grid.cellW, grid.cellH, theme, revealAt(i, images.length));
     });
     drawPageMark(ctx, page, total, theme);
   }
@@ -2819,32 +2947,39 @@
     paintBase(ctx, theme, 4);
     const post = isPost();
     ctx.textAlign = "center";
-    ctx.fillStyle = theme.accent;
-    ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText(copy.kicker, STORY.width / 2, post ? 78 : vy(240));
-    ctx.fillStyle = theme.ink;
-    ctx.font = fontTitle(theme, post ? 64 : 78);
     const headY = post ? 156 : vy(340);
-    ctx.fillText(copy.headline, STORY.width / 2, headY);
+    fadeUp(ctx, animP(), 16, function () {
+      ctx.fillStyle = theme.accent;
+      ctx.font = fontUi(theme, 22, "500");
+      ctx.fillText(copy.kicker, STORY.width / 2, post ? 78 : vy(240));
+      ctx.fillStyle = theme.ink;
+      ctx.font = fontTitle(theme, post ? 64 : 78);
+      ctx.fillText(copy.headline, STORY.width / 2, headY);
+    });
     const coverTop = post ? headY + 36 : vy(400);
     const coverH = Math.min(post ? 460 : vy(630), STORY.height - coverTop - (post ? 220 : vy(260)));
     const coverW = Math.round(coverH * (2 / 3));
     const coverX = (STORY.width - coverW) / 2;
-    drawCover(ctx, entry, coverX, coverTop, coverW, coverH, theme);
-    ctx.fillStyle = theme.ink;
+    drawCoverRevealed(ctx, entry, coverX, coverTop, coverW, coverH, theme, delayedP(0.1));
     ctx.font = fontTitle(theme, post ? 36 : 44);
     const titleLines = wrapText(ctx, entry && entry.book ? entry.book.title : "", post ? 920 : 860);
     let y = coverTop + coverH + (post ? 44 : vy(70));
     const titleGap = Math.round(titleCanvas(theme, post ? 36 : 44) * 1.15);
-    titleLines.slice(0, 3).forEach(function (line) {
-      ctx.fillText(line, STORY.width / 2, y);
-      y += titleGap;
-    });
-    ctx.fillStyle = theme.muted;
-    ctx.font = fontUi(theme, 30);
     const detailGap = uiCanvas(theme, 30) + 12;
-    ctx.fillText(copy.detail, STORY.width / 2, y + 16);
-    if (copy.sub) ctx.fillText(copy.sub, STORY.width / 2, y + 16 + detailGap);
+    fadeUp(ctx, delayedP(0.42), 18, function () {
+      ctx.fillStyle = theme.ink;
+      ctx.font = fontTitle(theme, post ? 36 : 44);
+      let lineY = y;
+      titleLines.slice(0, 3).forEach(function (line) {
+        ctx.fillText(line, STORY.width / 2, lineY);
+        lineY += titleGap;
+      });
+      ctx.fillStyle = theme.muted;
+      ctx.font = fontUi(theme, 30);
+      const detailY = y + titleLines.slice(0, 3).length * titleGap + 16;
+      ctx.fillText(copy.detail, STORY.width / 2, detailY);
+      if (copy.sub) ctx.fillText(copy.sub, STORY.width / 2, detailY + detailGap);
+    });
     drawPageMark(ctx, page, total, theme);
   }
 
@@ -2861,24 +2996,34 @@
     paintBase(ctx, theme, 5);
     const post = isPost();
     ctx.textAlign = "center";
-    ctx.fillStyle = theme.accent;
-    ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText(opts.kicker, STORY.width / 2, post ? 64 : vy(220));
-    ctx.fillStyle = theme.ink;
-    ctx.font = fontTitle(theme, post ? 56 : 70);
     const headY = post ? 118 : vy(310);
-    ctx.fillText(opts.headline, STORY.width / 2, headY);
+    fadeUp(ctx, animP(), 16, function () {
+      ctx.fillStyle = theme.accent;
+      ctx.font = fontUi(theme, 22, "500");
+      ctx.fillText(opts.kicker, STORY.width / 2, post ? 64 : vy(220));
+      ctx.fillStyle = theme.ink;
+      ctx.font = fontTitle(theme, post ? 56 : 70);
+      ctx.fillText(opts.headline, STORY.width / 2, headY);
+    });
     const labelSize = post ? Math.round(26 * (theme.size || 1)) : 0;
     const pairY = post ? headY + Math.round(titleCanvas(theme, 56) * 0.3) + labelSize + 30 : vy(400);
     const pairH = Math.min(post ? 480 : vy(640), STORY.height - pairY - (post ? 180 : vy(180)));
     const pairW = Math.round(pairH * (430 / 640));
     const side = post ? 64 : 90;
-    drawPair(ctx, longEntry, longest, side, pairY, pairW, pairH, opts.leftLabel, theme, opts.detail);
-    drawPair(ctx, shortEntry, shortest, STORY.width - side - pairW, pairY, pairW, pairH, opts.rightLabel, theme, opts.detail);
+    drawPair(ctx, longEntry, longest, side, pairY, pairW, pairH, opts.leftLabel, theme, opts.detail, revealAt(0, 2));
+    drawPair(ctx, shortEntry, shortest, STORY.width - side - pairW, pairY, pairW, pairH, opts.rightLabel, theme, opts.detail, revealAt(1, 2));
     drawPageMark(ctx, page, total, theme);
   }
 
-  function drawPair(ctx, entry, book, x, y, w, h, label, theme, detailFn) {
+  function drawPair(ctx, entry, book, x, y, w, h, label, theme, detailFn, reveal) {
+    const t = reveal == null ? 1 : reveal;
+    if (t <= 0.001) return;
+    ctx.save();
+    if (t < 0.999) {
+      ctx.globalAlpha *= t;
+      const dir = x + w / 2 < STORY.width / 2 ? -1 : 1;
+      ctx.translate(dir * (1 - t) * 56, (1 - t) * 20);
+    }
     ctx.textAlign = "center";
     ctx.fillStyle = theme.muted;
     if (isPost()) {
@@ -2900,6 +3045,7 @@
     ctx.font = fontUi(theme, 28);
     const detail = detailFn ? detailFn(book) : book.pages + " pages";
     ctx.fillText(detail, x + w / 2, y + h + 50 + pairGap * 2 + Math.round(uiCanvas(theme, 28) * 0.7));
+    ctx.restore();
   }
 
   function pieSliceColors(theme, count) {
@@ -2930,15 +3076,17 @@
     paintBase(ctx, theme, 7);
     const post = isPost();
     ctx.textAlign = "center";
-    ctx.fillStyle = theme.accent;
-    ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText("THE BREAKDOWN", STORY.width / 2, post ? STORY.height / 2 - 80 : vy(220));
-    ctx.fillStyle = theme.ink;
-    ctx.font = fontTitle(theme, post ? 68 : 76);
-    ctx.fillText(headline, STORY.width / 2, post ? STORY.height / 2 : vy(340));
-    ctx.fillStyle = theme.muted;
-    ctx.font = fontUi(theme, 28);
-    ctx.fillText(note, STORY.width / 2, post ? STORY.height / 2 + 70 : vy(440));
+    fadeUp(ctx, animP(), 16, function () {
+      ctx.fillStyle = theme.accent;
+      ctx.font = fontUi(theme, 22, "500");
+      ctx.fillText("THE BREAKDOWN", STORY.width / 2, post ? STORY.height / 2 - 80 : vy(220));
+      ctx.fillStyle = theme.ink;
+      ctx.font = fontTitle(theme, post ? 68 : 76);
+      ctx.fillText(headline, STORY.width / 2, post ? STORY.height / 2 : vy(340));
+      ctx.fillStyle = theme.muted;
+      ctx.font = fontUi(theme, 28);
+      ctx.fillText(note, STORY.width / 2, post ? STORY.height / 2 + 70 : vy(440));
+    });
     drawPageMark(ctx, page, total, theme);
   }
 
@@ -2946,16 +3094,18 @@
     paintBase(ctx, theme, 7);
     const post = isPost();
     ctx.textAlign = "center";
-    ctx.fillStyle = theme.accent;
-    ctx.font = fontUi(theme, 22, "500");
     const kickerY = post ? 76 : vy(200);
-    ctx.fillText("THE BREAKDOWN", STORY.width / 2, kickerY);
-    ctx.fillStyle = theme.ink;
-    ctx.font = fontTitle(theme, post ? 64 : 76);
     const headY = post
       ? kickerY + Math.round(titleCanvas(theme, 64) * 0.95) + 12
       : vy(200) + Math.round(uiCanvas(theme, 22) * 0.45) + Math.round(titleCanvas(theme, 76) * 0.85);
-    ctx.fillText(headline, STORY.width / 2, headY);
+    fadeUp(ctx, animP(), 16, function () {
+      ctx.fillStyle = theme.accent;
+      ctx.font = fontUi(theme, 22, "500");
+      ctx.fillText("THE BREAKDOWN", STORY.width / 2, kickerY);
+      ctx.fillStyle = theme.ink;
+      ctx.font = fontTitle(theme, post ? 64 : 76);
+      ctx.fillText(headline, STORY.width / 2, headY);
+    });
 
     const sum = items.reduce(function (n, item) {
       return n + item.count;
@@ -2987,18 +3137,22 @@
       Math.min(STORY.width / 2 - (post ? 150 : 56), (pieBottom - pieTop) / 2, post ? 250 : STORY.width / 2 - 56)
     );
     const inner = Math.round(radius * 0.54);
+    const sweepEnd = -Math.PI / 2 + Math.PI * 2 * animP();
     let angle = -Math.PI / 2;
     items.forEach(function (item, i) {
       const slice = (item.count / sum) * Math.PI * 2;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.arc(cx, cy, radius, angle, angle + slice);
-      ctx.closePath();
-      ctx.fillStyle = colors[i];
-      ctx.fill();
-      ctx.strokeStyle = theme.bg;
-      ctx.lineWidth = Math.max(8, Math.round(radius * 0.03));
-      ctx.stroke();
+      const drawEnd = Math.min(angle + slice, sweepEnd);
+      if (drawEnd > angle + 0.001) {
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, radius, angle, drawEnd);
+        ctx.closePath();
+        ctx.fillStyle = colors[i];
+        ctx.fill();
+        ctx.strokeStyle = theme.bg;
+        ctx.lineWidth = Math.max(8, Math.round(radius * 0.03));
+        ctx.stroke();
+      }
       angle += slice;
     });
     ctx.beginPath();
@@ -3026,11 +3180,15 @@
       const stack = holeName * 0.85 + holePct * 0.9 + 16;
       const nameY = cy - stack / 2 + holeName * 0.8;
       const pctY = nameY + holePct * 0.92 + 10;
-      ctx.font = fontTitleExact(theme, holeName);
-      ctx.fillText(top.name, cx, nameY);
-      ctx.fillStyle = theme.accent;
-      ctx.font = fontTitleExact(theme, holePct);
-      ctx.fillText(pcts[0] + "%", cx, pctY);
+      fadeUp(ctx, delayedP(0.48), 10, function () {
+        ctx.textAlign = "center";
+        ctx.fillStyle = theme.ink;
+        ctx.font = fontTitleExact(theme, holeName);
+        ctx.fillText(top.name, cx, nameY);
+        ctx.fillStyle = theme.accent;
+        ctx.font = fontTitleExact(theme, holePct);
+        ctx.fillText(pcts[0] + "%", cx, pctY);
+      });
     }
 
     const originX = (STORY.width - (cols === 1 ? colW : colW * 2 + colGap)) / 2;
@@ -3040,23 +3198,25 @@
       const row = i < leftN ? i : i - leftN;
       const x = originX + col * (colW + colGap);
       const y = legendY + row * rowH;
-      roundRect(ctx, x, y + Math.round((nameH - swatch) / 2) + 6, swatch, swatch, 8);
-      ctx.fillStyle = colors[i];
-      ctx.fill();
-      ctx.textAlign = "left";
-      ctx.fillStyle = theme.ink;
-      let px = nameSpec;
-      ctx.font = fontTitle(theme, px);
-      const maxNameW = colW - swatch - 24;
-      while (px > 26 && ctx.measureText(item.name).width > maxNameW) {
-        px -= 1;
+      fadeUp(ctx, delayedP(Math.min(0.78, 0.34 + i * 0.08)), 12, function () {
+        roundRect(ctx, x, y + Math.round((nameH - swatch) / 2) + 6, swatch, swatch, 8);
+        ctx.fillStyle = colors[i];
+        ctx.fill();
+        ctx.textAlign = "left";
+        ctx.fillStyle = theme.ink;
+        let px = nameSpec;
         ctx.font = fontTitle(theme, px);
-      }
-      const textX = x + swatch + 16;
-      ctx.fillText(item.name, textX, y + 10 + nameH * 0.82);
-      ctx.fillStyle = theme.muted;
-      ctx.font = fontTitle(theme, metaSpec);
-      ctx.fillText(item.count === 1 ? "1 book" : item.count + " books", textX, y + 22 + nameH + metaH * 0.82);
+        const maxNameW = colW - swatch - 24;
+        while (px > 26 && ctx.measureText(item.name).width > maxNameW) {
+          px -= 1;
+          ctx.font = fontTitle(theme, px);
+        }
+        const textX = x + swatch + 16;
+        ctx.fillText(item.name, textX, y + 10 + nameH * 0.82);
+        ctx.fillStyle = theme.muted;
+        ctx.font = fontTitle(theme, metaSpec);
+        ctx.fillText(item.count === 1 ? "1 book" : item.count + " books", textX, y + 22 + nameH + metaH * 0.82);
+      });
     });
     drawPageMark(ctx, page, total, theme);
   }
@@ -3065,14 +3225,16 @@
     paintBase(ctx, theme, 6);
     const post = isPost();
     ctx.textAlign = "center";
-    ctx.fillStyle = theme.accent;
-    ctx.font = fontUi(theme, 22, "500");
     const kickerY = post ? 72 : vy(240);
-    ctx.fillText("THE BREAKDOWN", STORY.width / 2, kickerY);
-    ctx.fillStyle = theme.ink;
-    ctx.font = fontTitle(theme, post ? 60 : 76);
     const headY = post ? kickerY + titleCanvas(theme, 60) + 18 : vy(340);
-    ctx.fillText(headline, STORY.width / 2, headY);
+    fadeUp(ctx, animP(), 16, function () {
+      ctx.fillStyle = theme.accent;
+      ctx.font = fontUi(theme, 22, "500");
+      ctx.fillText("THE BREAKDOWN", STORY.width / 2, kickerY);
+      ctx.fillStyle = theme.ink;
+      ctx.font = fontTitle(theme, post ? 60 : 76);
+      ctx.fillText(headline, STORY.width / 2, headY);
+    });
     const max = items[0] ? items[0].count : 1;
     const colors = pieSliceColors(theme, items.length);
     const nameBar = uiCanvas(theme, post ? 22 : 30);
@@ -3084,17 +3246,26 @@
     const barH = Math.min(nameBar + metaBar + (post ? 18 : 36), Math.max(46, step - 12));
     let y = regionTop + Math.max(0, (step - barH) / 2);
     items.forEach(function (item, i) {
-      const barW = (post ? 140 : 180) + ((post ? 760 : 700) * item.count) / max;
-      const fill = colors[i];
-      roundRect(ctx, post ? 72 : 140, y, Math.min(barW, STORY.width - (post ? 144 : 180)), barH, 18);
-      ctx.fillStyle = fill;
-      ctx.fill();
-      ctx.fillStyle = inkOn(fill, theme);
-      ctx.textAlign = "left";
-      ctx.font = fontUi(theme, post ? 22 : 30);
-      ctx.fillText(item.name, (post ? 96 : 164), y + 12 + nameBar * 0.78);
-      ctx.font = fontTitle(theme, post ? 22 : 28);
-      ctx.fillText(item.count === 1 ? "1 book" : item.count + " books", (post ? 96 : 164), y + 18 + nameBar + metaBar * 0.8);
+      const grow = revealAt(i, items.length);
+      const fullW = Math.min(
+        (post ? 140 : 180) + ((post ? 760 : 700) * item.count) / max,
+        STORY.width - (post ? 144 : 180)
+      );
+      const barW = grow >= 0.999 ? fullW : fullW * grow;
+      if (barW > 1) {
+        const fill = colors[i];
+        roundRect(ctx, post ? 72 : 140, y, barW, barH, 18);
+        ctx.fillStyle = fill;
+        ctx.fill();
+        fadeUp(ctx, grow, 0, function () {
+          ctx.fillStyle = inkOn(fill, theme);
+          ctx.textAlign = "left";
+          ctx.font = fontUi(theme, post ? 22 : 30);
+          ctx.fillText(item.name, post ? 96 : 164, y + 12 + nameBar * 0.78);
+          ctx.font = fontTitle(theme, post ? 22 : 28);
+          ctx.fillText(item.count === 1 ? "1 book" : item.count + " books", post ? 96 : 164, y + 18 + nameBar + metaBar * 0.8);
+        });
+      }
       y += step;
     });
     drawPageMark(ctx, page, total, theme);
@@ -3107,31 +3278,9 @@
     return Math.min(n, 9999);
   }
 
-  function noteGoalBar(count, goal) {
-    if (!goal) {
-      goalBarAnim = null;
-      window.cancelAnimationFrame(goalBarFrame);
-      return;
-    }
-    const key = count + ":" + goal;
-    if (goalBarAnim && goalBarAnim.key === key) return;
-    const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduce || count <= 0) {
-      goalBarAnim = { key: key, done: true };
-      return;
-    }
-    goalBarAnim = { key: key, start: performance.now(), duration: 900, done: false };
-  }
-
   function goalFill(count, goal) {
     const target = Math.max(0, Math.min(1, count / goal));
-    if (!goalBarAnim || goalBarAnim.done || goalBarAnim.key !== count + ":" + goal) return target;
-    const t = Math.min(1, (performance.now() - goalBarAnim.start) / goalBarAnim.duration);
-    if (t >= 1) {
-      goalBarAnim.done = true;
-      return target;
-    }
-    return target * (1 - Math.pow(1 - t, 3));
+    return target * animP();
   }
 
   function drawCountCluster(ctx, theme, count, goal, heroY) {
@@ -3145,7 +3294,9 @@
     ctx.textAlign = "center";
     ctx.fillStyle = theme.muted;
     ctx.font = fontUi(theme, captionPx);
-    ctx.fillText(words, STORY.width / 2, captionY);
+    fadeUp(ctx, delayedP(0.22), 14, function () {
+      ctx.fillText(words, STORY.width / 2, captionY);
+    });
     if (!goal) return;
     const barTop = captionY + (post ? 22 : 30);
     const x = (STORY.width - barW) / 2;
@@ -3157,7 +3308,7 @@
     ctx.fill();
     ctx.restore();
     let fillW = barW * ratio;
-    if (ratio > 0 && goalBarAnim && goalBarAnim.done) fillW = Math.max(barH, fillW);
+    if (ratio > 0 && animP() >= 1) fillW = Math.max(barH, fillW);
     if (fillW > 0.5) {
       ctx.save();
       roundRect(ctx, x, barTop, barW, barH, barH / 2);
@@ -3170,9 +3321,10 @@
 
   function drawTitleSlide(ctx, title, count, theme, page, total) {
     paintBase(ctx, theme, 1);
+    const goal = readingGoal();
+    beginTitleMotion(count, goal);
     ctx.textAlign = "center";
     const post = isPost();
-    const goal = readingGoal();
     const titlePx = post ? 120 : 108;
     const heroPx = post ? 188 : 240;
     ctx.font = fontTitle(theme, titlePx);
@@ -3202,21 +3354,29 @@
 
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 22, "500");
-    ctx.fillText("shelfreview.net", STORY.width / 2, kickerY);
+    fadeUp(ctx, animP(), 18, function () {
+      ctx.fillText("shelfreview.net", STORY.width / 2, kickerY);
+    });
 
     let titleY = kickerY + kickerToTitle;
+    const firstTitleY = titleY;
     ctx.fillStyle = theme.ink;
     ctx.font = fontTitle(theme, titlePx);
-    lines.forEach(function (line, index) {
-      ctx.fillText(line, STORY.width / 2, titleY);
-      if (index < lines.length - 1) titleY += titleToTitle;
+    fadeUp(ctx, delayedP(0.06), 22, function () {
+      let y = firstTitleY;
+      lines.forEach(function (line, index) {
+        ctx.fillText(line, STORY.width / 2, y);
+        if (index < lines.length - 1) y += titleToTitle;
+      });
     });
+    if (lines.length > 1) titleY += (lines.length - 1) * titleToTitle;
 
     const heroY = titleY + titleToHero;
     ctx.fillStyle = theme.accent;
     ctx.font = fontTitle(theme, heroPx);
-    ctx.fillText(String(count), STORY.width / 2, heroY);
-    noteGoalBar(count, goal);
+    fadeUp(ctx, delayedP(0.14), 28, function () {
+      ctx.fillText(String(shownInt(count)), STORY.width / 2, heroY);
+    });
     drawCountCluster(ctx, theme, count, goal, heroY);
     drawPageMark(ctx, page, total, theme);
   }
@@ -3225,9 +3385,27 @@
     paintBase(ctx, theme, page);
     images.forEach(function (entry, i) {
       const pos = coverCellOrigin(i, images.length, grid);
-      drawCover(ctx, entry, pos.x, pos.y, grid.cellW, grid.cellH, theme);
+      drawCoverRevealed(ctx, entry, pos.x, pos.y, grid.cellW, grid.cellH, theme, revealAt(i, images.length));
     });
     drawPageMark(ctx, page, total, theme);
+  }
+
+  function drawCoverRevealed(ctx, entry, x, y, w, h, theme, t) {
+    if (t <= 0.001) return;
+    if (t >= 0.999) {
+      drawCover(ctx, entry, x, y, w, h, theme);
+      return;
+    }
+    ctx.save();
+    ctx.globalAlpha *= t;
+    const scale = 0.9 + 0.1 * t;
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    ctx.translate(cx, cy);
+    ctx.scale(scale, scale);
+    ctx.translate(-cx, -cy);
+    drawCover(ctx, entry, x, y, w, h, theme);
+    ctx.restore();
   }
 
   function drawCover(ctx, entry, x, y, w, h, theme) {
@@ -3377,7 +3555,7 @@
   }
 
   function downloadStory() {
-    settleGoalBar();
+    settleMotion();
     const canvases = els.strip.querySelectorAll("canvas");
     if (!canvases.length) return;
     const slug = (els.title.value || "storygraph-stories").toLowerCase().replace(/[^a-z0-9]+/g, "-") || "storygraph-stories";
