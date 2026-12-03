@@ -132,7 +132,7 @@
     },
   ];
   const coverCache = new Map();
-  const COVER_CACHE_VER = "v15";
+  const COVER_CACHE_VER = "v16";
   const COVER_STORE = "sg-cover-cache-" + COVER_CACHE_VER;
   let skipGoogle = false;
 
@@ -695,7 +695,7 @@
       card.className = "book-card" + (state.selectedIds.indexOf(book.id) !== -1 ? " selected" : "");
       card.innerHTML =
         '<div class="cover">' +
-        (book.coverUrl ? '<img alt="" src="' + libraryCoverSrc(book.coverUrl) + '">' : "looking up cover") +
+        coverBoxHtml(book) +
         "</div><div class=\"meta\"><div class=\"title\">" +
         escapeHtml(book.title) +
         '</div><div class="author">' +
@@ -703,6 +703,16 @@
         "</div></div>";
       const coverImg = card.querySelector("img");
       if (coverImg) {
+        coverImg.addEventListener("load", function () {
+          const width = coverImg.naturalWidth || 0;
+          const height = coverImg.naturalHeight || 0;
+          if (width >= 8 && height >= 8) return;
+          book.coverUrl = "";
+          book.coverGaveUp = true;
+          rememberCover(book);
+          renderLibrary();
+          renderStory();
+        });
         coverImg.addEventListener("error", function () {
           if (book.coverRetry) return;
           book.coverRetry = true;
@@ -780,7 +790,36 @@
       if (book.metaLoaded || book.coverLoading) continue;
       book.coverLoading = true;
       coverWork.inflight += 1;
-      resolveCover(book).then(coverFinished, coverFinished);
+      let settled = false;
+      function finishCover() {
+        if (settled) return;
+        settled = true;
+        coverFinished();
+      }
+      const timer = window.setTimeout(function () {
+        book.coverGaveUp = !book.coverUrl;
+        book.metaLoaded = true;
+        finishCover();
+      }, 7000);
+      resolveCover(book).then(
+        function () {
+          window.clearTimeout(timer);
+          book.metaLoaded = true;
+          if (book.coverUrl) book.coverGaveUp = false;
+          const late = settled;
+          finishCover();
+          if (late && book.coverUrl) {
+            renderLibrary();
+            renderStory();
+          }
+        },
+        function () {
+          window.clearTimeout(timer);
+          book.coverGaveUp = !book.coverUrl;
+          book.metaLoaded = true;
+          finishCover();
+        }
+      );
     }
   }
 
@@ -789,6 +828,85 @@
     renderLibrary();
     renderStory();
     pumpCovers();
+  }
+
+  function coverBoxHtml(book) {
+    if (book.coverUrl) return '<img alt="" src="' + libraryCoverSrc(book.coverUrl) + '">';
+    return '<span class="cover-fallback">' + escapeHtml(book.title) + "</span>";
+  }
+
+  function withTimeout(promise, ms) {
+    return new Promise(function (resolve) {
+      let settled = false;
+      const timer = window.setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        resolve(null);
+      }, ms);
+      promise.then(
+        function (value) {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(value);
+        },
+        function () {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(null);
+        }
+      );
+    });
+  }
+
+  function foldName(value) {
+    return String(value || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+  }
+
+  function lookupMetadata(book) {
+    if (book.metaSettled) return Promise.resolve();
+    const title = String(book.title || "").replace(/"/g, "");
+    const author = firstAuthor(book.authors).replace(/"/g, "");
+    let settled = false;
+    function publish() {
+      if (book.genres && book.genres.length) {
+        rememberCover(book);
+        renderLibrary();
+        renderStory();
+      }
+    }
+    function finish() {
+      if (settled) return;
+      settled = true;
+      book.metaSettled = true;
+      rememberCover(book);
+      renderLibrary();
+      renderStory();
+    }
+    const fromStore = itunesMatches(book).then(function (match) {
+      if (match) applyVolume(book, match);
+      publish();
+    });
+    const fromCatalog = openLibrarySearch(book)
+      .then(function (openLib) {
+        applyVolume(book, openLib);
+        publish();
+        if ((book.genres && book.genres.length) || book.pages) return null;
+        const folded = foldName(author) || author;
+        const query = 'intitle:"' + title + '" inauthor:"' + folded + '"';
+        return fetchGoogleVolume(query).then(function (vol) {
+          if (vol) return vol;
+          return fetchGoogleVolume((title + " " + folded).trim());
+        });
+      })
+      .then(function (vol) {
+        if (vol) applyVolume(book, vol);
+        publish();
+      });
+    return Promise.all([fromStore, fromCatalog]).then(finish, finish);
   }
 
   function coverCacheKey(book) {
@@ -832,7 +950,16 @@
       if (!book.genres || !book.genres.length) enrichInBackground(book);
       return Promise.resolve(book.coverUrl);
     }
-    if (isAudioFormat(book) || !book.isbn) return fillCoverFromSearch(book);
+    if (isAudioFormat(book) || !book.isbn) {
+      lookupMetadata(book);
+      return withTimeout(fillCoverFromSearch(book), 6500).then(function (url) {
+        if (url && !book.coverUrl) book.coverUrl = url;
+        if (!book.coverUrl) book.coverGaveUp = true;
+        book.metaLoaded = true;
+        rememberCover(book);
+        return book.coverUrl || "";
+      });
+    }
     const isbnUrl = openLibraryIsbn(book.isbn);
     return coverIsUsable(isbnUrl).then(function (ok) {
       if (!ok) return fillCoverFromSearch(book);
@@ -870,75 +997,98 @@
         return url;
       }
       const amazon = (!isAudioFormat(book) && (amazonCover(book.asin) || amazonCover(book.isbn))) || "";
-      if (amazon) {
+      const fromCatalog = function () {
+        return openLibrarySearch(book).then(function (openLib) {
+          applyVolume(book, openLib);
+          const candidates = (openLib.covers || []).slice();
+          if (openLib.cover && candidates.indexOf(openLib.cover) === -1) candidates.unshift(openLib.cover);
+          return firstUsableCover(candidates).then(function (fromOl) {
+            if (fromOl) {
+              book.coverUrl = fromOl;
+              book.metaLoaded = true;
+              rememberCover(book);
+              return fromOl;
+            }
+            return googlePrintCover(book).then(function (gurl) {
+              return coverIsUsable(gurl).then(function (ok) {
+                book.coverUrl = ok ? gurl : "";
+                book.metaLoaded = true;
+                rememberCover(book);
+                return book.coverUrl;
+              });
+            });
+          });
+        });
+      };
+      if (!amazon) return fromCatalog();
+      return coverIsUsable(amazon).then(function (ok) {
+        if (!ok) return fromCatalog();
         book.coverUrl = amazon;
         book.metaLoaded = true;
         rememberCover(book);
         enrichInBackground(book);
         return amazon;
-      }
-      return openLibrarySearch(book).then(function (openLib) {
-        applyVolume(book, openLib);
-        const candidates = (openLib.covers || []).slice();
-        if (openLib.cover && candidates.indexOf(openLib.cover) === -1) candidates.unshift(openLib.cover);
-        return firstUsableCover(candidates).then(function (fromOl) {
-          if (fromOl) {
-            book.coverUrl = fromOl;
-            book.metaLoaded = true;
-            rememberCover(book);
-            return fromOl;
-          }
-          return googlePrintCover(book).then(function (gurl) {
-            return coverIsUsable(gurl).then(function (ok) {
-              book.coverUrl = ok ? gurl : "";
-              book.metaLoaded = true;
-              rememberCover(book);
-              return book.coverUrl;
-            });
-          });
-        });
       });
     });
   }
 
-  function itunesPrintCover(book) {
+  function itunesMatches(book) {
+    if (book.itunesMatches) return book.itunesMatches;
     const title = String(book.title || "").trim();
     const author = firstAuthor(book.authors);
     const term = (title + " " + author).trim();
-    if (!term) return Promise.resolve("");
+    if (!term) {
+      book.itunesMatches = Promise.resolve(null);
+      return book.itunesMatches;
+    }
     const want = normalizeTitle(title);
     const last = author.split(/\s+/).filter(Boolean).pop() || "";
-    return itunesLookup(term, "ebook", want, last).then(function (url) {
-      if (url) return url;
+    book.itunesMatches = itunesLookup(term, "ebook", want, last).then(function (match) {
+      if (match) return match;
       return itunesLookup(term, "audiobook", want, last);
     });
+    return book.itunesMatches;
+  }
+
+  function itunesPrintCover(book) {
+    return itunesMatches(book).then(function (match) {
+      if (!match) return "";
+      applyVolume(book, match);
+      return match.url || "";
+    });
+  }
+
+  function titlesLooselyMatch(want, name) {
+    if (!want || !name) return false;
+    if (name.indexOf(want.slice(0, 24)) !== -1) return true;
+    return name.length >= 4 && want.indexOf(name) === 0;
   }
 
   function itunesLookup(term, entity, want, last) {
     const url =
       "https://itunes.apple.com/search?term=" + encodeURIComponent(term) + "&entity=" + entity + "&limit=8";
-    return fetch(url)
-      .then(function (response) {
-        if (!response.ok) return {};
-        return response.json();
-      })
-      .then(function (data) {
+    return fetchJsonTimed(url, 4000).then(function (data) {
         const results = data.results || [];
+        const foldedLast = foldName(last).toLowerCase();
         let i;
         for (i = 0; i < results.length; i += 1) {
           const item = results[i];
           const name = normalizeTitle(item.trackName || item.collectionName || "");
-          if (!name || (want && name.indexOf(want.slice(0, 22)) === -1)) continue;
+          if (!titlesLooselyMatch(want, name)) continue;
           if (/summary|easy reads|minutes books|bundle/.test(name)) continue;
-          const artist = String(item.artistName || "").toLowerCase();
-          if (last && artist.indexOf(last.toLowerCase()) === -1) continue;
+          const artist = foldName(item.artistName || "").toLowerCase();
+          if (foldedLast && artist.indexOf(foldedLast) === -1) continue;
           const art = item.artworkUrl100 || item.artworkUrl60 || "";
-          if (art) return enlargeItunesArt(art);
+          return {
+            url: art ? enlargeItunesArt(art) : "",
+            genres: normalizeGenres((item.genres || []).concat(item.primaryGenreName || [])),
+            pages: null,
+          };
         }
-        return "";
+        return null;
       })
       .catch(function () {
-        return "";
+        return null;
       });
   }
 
@@ -956,8 +1106,13 @@
   function googlePrintCover(book) {
     const title = String(book.title || "").replace(/"/g, "");
     const author = firstAuthor(book.authors).replace(/"/g, "");
-    const query = 'intitle:"' + title + '" inauthor:"' + author + '"';
+    const folded = foldName(author) || author;
+    const query = 'intitle:"' + title + '" inauthor:"' + folded + '"';
     return fetchGoogleVolume(query).then(function (vol) {
+      if (!vol) return fetchGoogleVolume((title + " " + folded).trim());
+      return vol;
+    }).then(function (vol) {
+      if (vol) applyVolume(book, vol);
       if (!vol || !vol.id) return "";
       return googleFlatCover(vol.id);
     });
@@ -1078,10 +1233,13 @@
       const data = ctx.getImageData(0, 0, size, size).data;
       let edge = 0;
       let edgeN = 0;
+      let center = 0;
+      let centerN = 0;
       let sum = 0;
       let sum2 = 0;
       let pale = 0;
       const n = size * size;
+      const margin = Math.floor(size * 0.18);
       for (let y = 0; y < size; y += 1) {
         for (let x = 0; x < size; x += 1) {
           const i = (y * size + x) * 4;
@@ -1096,14 +1254,19 @@
           if (x === 0 || y === 0 || x === size - 1 || y === size - 1) {
             edge += lum;
             edgeN += 1;
+          } else if (x >= margin && y >= margin && x < size - margin && y < size - margin) {
+            center += lum;
+            centerN += 1;
           }
         }
       }
       const mean = sum / n;
       const stdev = Math.sqrt(Math.max(0, sum2 / n - mean * mean));
       const paleRatio = pale / n;
-      if (edgeN && edge / edgeN > 200) score -= 80;
-      if (paleRatio > 0.7 || (paleRatio > 0.55 && stdev < 32) || (mean > 228 && stdev < 28)) {
+      const edgeMean = edgeN ? edge / edgeN : mean;
+      const centerMean = centerN ? center / centerN : mean;
+      if (edgeMean > 200 && centerMean < edgeMean - 45) score -= 80;
+      if ((paleRatio > 0.92 && stdev < 9) || (mean > 242 && stdev < 8)) {
         score -= 160;
       }
       if (looksLikeRevealedPlaceholder(data, size)) score -= 240;
@@ -1114,8 +1277,10 @@
   function looksLikeRevealedPlaceholder(data, size) {
     let peel = 0;
     let peelN = 0;
+    let peelLum = 0;
     const buckets = {};
     let field = 0;
+    let fieldLum = 0;
     const peelX = Math.floor(size * 0.58);
     const peelY = Math.floor(size * 0.28);
     for (let y = 0; y < size; y += 1) {
@@ -1128,9 +1293,11 @@
         const sat = Math.max(r, g, b) - Math.min(r, g, b);
         if (x >= peelX && y <= peelY) {
           peelN += 1;
+          peelLum += lum;
           if (lum > 200 && sat < 48) peel += 1;
         } else {
           field += 1;
+          fieldLum += lum;
           const key = (r >> 4) + "," + (g >> 4) + "," + (b >> 4);
           buckets[key] = (buckets[key] || 0) + 1;
         }
@@ -1142,7 +1309,9 @@
     });
     const peelRatio = peelN ? peel / peelN : 0;
     const flatRatio = field ? dominant / field : 0;
-    return peelRatio > 0.22 && flatRatio > 0.42;
+    const peelMean = peelN ? peelLum / peelN : 0;
+    const fieldMean = field ? fieldLum / field : 0;
+    return peelRatio > 0.22 && flatRatio > 0.42 && peelMean > fieldMean + 35;
   }
 
   function coverIsUsable(url) {
@@ -1211,10 +1380,16 @@
 
   function fetchGoogleVolume(query) {
     if (skipGoogle) return Promise.resolve(null);
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = window.setTimeout(function () {
+      if (ctrl) ctrl.abort();
+    }, 5000);
     return fetch(
-      "https://www.googleapis.com/books/v1/volumes?q=" + encodeURIComponent(query) + "&printType=books&maxResults=5"
+      "https://www.googleapis.com/books/v1/volumes?q=" + encodeURIComponent(query) + "&printType=books&maxResults=5",
+      ctrl ? { signal: ctrl.signal } : undefined
     )
       .then(function (response) {
+        window.clearTimeout(timer);
         if (response.status === 429) skipGoogle = true;
         if (!response.ok) return null;
         return response.json();
@@ -1255,6 +1430,7 @@
         };
       })
       .catch(function () {
+        window.clearTimeout(timer);
         return null;
       });
   }
@@ -1266,7 +1442,7 @@
         .split(/[/,]/)
         .forEach(function (part) {
           const pretty = canonicalGenre(part);
-          if (!pretty || found.indexOf(pretty) === -1) return;
+          if (!pretty || found.indexOf(pretty) !== -1) return;
           found.push(pretty);
         });
     });
@@ -1287,6 +1463,7 @@
       return "";
     }
     if (/^nyt:|new york times|printdisabled/.test(t)) return "";
+    if (/^books?$/.test(t)) return "";
     if (/sci-?fi|science[-\s]?fiction|hard sci/.test(t)) return "Science Fiction";
     if (/\bfantasy\b/.test(t)) return "Fantasy";
     if (/\bromance\b/.test(t)) return "Romance";
@@ -1304,16 +1481,73 @@
     });
   }
 
-  function openLibrarySearch(book) {
-    const author = firstAuthor(book.authors);
-    const last = author.split(/\s+/).filter(Boolean).pop() || "";
-    return openLibraryQuery(book.title, author).then(function (result) {
-      if (result && result.covers && result.covers.length) return result;
-      if (last && last.toLowerCase() !== author.toLowerCase()) {
-        return openLibraryQuery(book.title, last);
+  function packOlDocs(docs) {
+    const covers = [];
+    const subjects = [];
+    docs.forEach(function (doc) {
+      if (doc.cover_i) {
+        const url = "https://covers.openlibrary.org/b/id/" + doc.cover_i + "-L.jpg";
+        if (covers.indexOf(url) === -1) covers.push(url);
       }
-      return result || {};
+      (doc.subject || []).forEach(function (subject) {
+        subjects.push(subject);
+      });
     });
+    const doc = docs[0] || {};
+    return {
+      cover: covers[0] || "",
+      covers: covers,
+      pages: doc.number_of_pages_median || null,
+      genres: normalizeGenres(subjects.slice(0, 24)),
+    };
+  }
+
+  function openLibraryLoose(book) {
+    const author = foldName(firstAuthor(book.authors));
+    const parts = author.split(/\s+/).filter(Boolean);
+    const first = (parts[0] || "").toLowerCase();
+    const last = (parts[parts.length - 1] || "").toLowerCase();
+    const params = new URLSearchParams({
+      q: (book.title + " " + author)
+        .replace(/[:/]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim(),
+      limit: "6",
+    });
+    return olFetch(
+      "/search.json?" + params.toString() + "&fields=key,title,author_name,subject,cover_i,number_of_pages_median"
+    ).then(function (data) {
+      const docs = ((data && data.docs) || []).filter(function (doc) {
+        const names = foldName((doc.author_name || []).join(" ")).toLowerCase();
+        if (last && names.indexOf(last) === -1) return false;
+        if (first && names.indexOf(first) === -1) return false;
+        return true;
+      });
+      if (!docs.length) return {};
+      return packOlDocs(docs.slice(0, 3));
+    });
+  }
+
+  function openLibrarySearch(book) {
+    if (book.olSearch) return book.olSearch;
+    const author = foldName(firstAuthor(book.authors)) || firstAuthor(book.authors);
+    function hasGenres(result) {
+      return result && result.genres && result.genres.length;
+    }
+    function searchOnce() {
+      const first = book.isbn ? openLibraryQuery(book.title, author) : openLibraryLoose(book);
+      return first.then(function (result) {
+        if (hasGenres(result)) return result;
+        const second = book.isbn ? openLibraryLoose(book) : openLibraryQuery(book.title, author);
+        return second.then(function (next) {
+          if (hasGenres(next)) return next;
+          if (result && (result.pages || (result.covers && result.covers.length))) return result;
+          return next || result || {};
+        });
+      });
+    }
+    book.olSearch = searchOnce();
+    return book.olSearch;
   }
 
   function openLibraryQuery(title, author) {
@@ -1332,15 +1566,18 @@
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, " ")
           .trim();
-        const docs = ((data && data.docs) || [])
+        const matched = ((data && data.docs) || []).filter(function (doc) {
+          const title = String(doc.title || "");
+          const hay = (title + " " + (doc.subtitle || "")).toLowerCase();
+          if (/audiobook|audible|boxed set|box set|omnibus|boxset/.test(hay)) return false;
+          if (/\//.test(title)) return false;
+          const got = title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+          if (want && got.indexOf(want.slice(0, 24)) === -1) return false;
+          if (want && got.length > want.length + 18) return false;
+          return true;
+        });
+        const docs = matched
           .filter(function (doc) {
-            const title = String(doc.title || "");
-            const hay = (title + " " + (doc.subtitle || "")).toLowerCase();
-            if (/audiobook|audible|boxed set|box set|omnibus|boxset/.test(hay)) return false;
-            if (/\//.test(title)) return false;
-            const got = title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-            if (want && got.indexOf(want.slice(0, 24)) === -1) return false;
-            if (want && got.length > want.length + 18) return false;
             const width = doc.cover_width || 0;
             const height = doc.cover_height || 0;
             if (width && height && width / height > 1.2) return false;
@@ -1358,10 +1595,10 @@
             if (isbns.indexOf(isbn) === -1) isbns.push(isbn);
           });
         });
-        const doc = docs[0];
+        const doc = matched[0] || docs[0];
         if (!doc) return { covers: covers, isbns: isbns };
         const subjects = [];
-        docs.forEach(function (item) {
+        matched.forEach(function (item) {
           (item.subject || []).forEach(function (subject) {
             subjects.push(subject);
           });
@@ -1406,11 +1643,45 @@
       });
   }
 
+  const olQueue = [];
+  let olActive = 0;
+
+  function pumpOl() {
+    while (olActive < 2 && olQueue.length) {
+      const run = olQueue.shift();
+      olActive += 1;
+      Promise.resolve()
+        .then(run)
+        .then(
+          function () {
+            olActive -= 1;
+            pumpOl();
+          },
+          function () {
+            olActive -= 1;
+            pumpOl();
+          }
+        );
+    }
+  }
+
   function olFetch(pathAndQuery) {
-    const remote = "https://openlibrary.org" + pathAndQuery;
-    return fetchJsonTimed("/ol" + pathAndQuery, 4000).then(function (data) {
-      if (data && (data.docs || data.key || data.title)) return data;
-      return fetchJsonTimed(remote, 4000);
+    return new Promise(function (resolve) {
+      olQueue.push(function () {
+        const remote = "https://openlibrary.org" + pathAndQuery;
+        return fetchJsonTimed(remote, 10000).then(function (data) {
+          if (data && (data.docs || data.key || data.title || data.subjects || data.subject)) return data;
+          return fetchJsonTimed("/ol" + pathAndQuery, 10000);
+        }).then(
+          function (data) {
+            resolve(data || {});
+          },
+          function () {
+            resolve({});
+          }
+        );
+      });
+      pumpOl();
     });
   }
 
@@ -1660,7 +1931,7 @@
       });
     } else if (
       books.some(function (book) {
-        return !book.metaLoaded;
+        return !book.metaLoaded && !book.metaSettled;
       })
     ) {
       slides.push({
@@ -2601,21 +2872,16 @@
     ctx.clip();
     ctx.fillStyle = theme.bg;
     ctx.fillRect(x, y, w, h);
-    if (entry.image) {
-      const img = entry.image;
-      const scale = Math.min(w / img.width, h / img.height);
-      const dw = img.width * scale;
-      const dh = img.height * scale;
+    const img = entry.image;
+    const imgW = img ? img.naturalWidth || img.width : 0;
+    const imgH = img ? img.naturalHeight || img.height : 0;
+    if (img && imgW >= 8 && imgH >= 8) {
+      const scale = Math.min(w / imgW, h / imgH);
+      const dw = imgW * scale;
+      const dh = imgH * scale;
       ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
     } else {
-      ctx.fillStyle = theme.accent;
-      ctx.fillRect(x, y, w, h);
-      ctx.fillStyle = theme.bg;
-      ctx.font = fontUi(theme, 28);
-      ctx.textAlign = "center";
-      wrapText(ctx, entry.book.title, w - 40).slice(0, 4).forEach(function (line, i) {
-        ctx.fillText(line, x + w / 2, y + h / 2 - 30 + i * Math.round(uiCanvas(theme, 28) * 0.95));
-      });
+      drawMissingCover(ctx, entry.book.title, x, y, w, h, theme);
     }
     ctx.restore();
   }
@@ -2646,6 +2912,36 @@
     ctx.closePath();
   }
 
+  function drawMissingCover(ctx, title, x, y, w, h, theme) {
+    const pad = Math.max(10, Math.round(Math.min(w, h) * 0.08));
+    const maxW = Math.max(20, w - pad * 2);
+    const maxH = Math.max(20, h - pad * 2);
+    let size = Math.max(16, Math.min(48, Math.round(w * 0.13)));
+    let lines = [String(title || "")];
+    let lineH = size;
+    while (size >= 14) {
+      ctx.font = fontTitleExact(theme, size);
+      lines = wrapText(ctx, title, maxW);
+      lineH = Math.round(size * 1.12);
+      const wide = lines.some(function (line) {
+        return ctx.measureText(line).width > maxW + 1;
+      });
+      if (!wide && lines.length * lineH <= maxH) break;
+      size -= 2;
+    }
+    ctx.fillStyle = theme.accent;
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = inkOn(theme.accent, theme);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const blockH = lines.length * lineH;
+    let cy = y + h / 2 - blockH / 2 + lineH / 2;
+    lines.forEach(function (line) {
+      ctx.fillText(line, x + w / 2, cy);
+      cy += lineH;
+    });
+  }
+
   function wrapText(ctx, text, maxWidth) {
     const words = String(text || "").split(/\s+/);
     const lines = [];
@@ -2667,19 +2963,29 @@
         resolve({ book: book, image: null });
         return;
       }
+      let done = false;
+      const finish = function (image) {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        resolve({ book: book, image: image || null });
+      };
+      const timer = window.setTimeout(function () {
+        finish(null);
+      }, 6000);
       const image = new Image();
       image.crossOrigin = "anonymous";
       image.onload = function () {
-        resolve({ book: book, image: image });
+        finish(image);
       };
       image.onerror = function () {
         const fallback = new Image();
         fallback.crossOrigin = "anonymous";
         fallback.onload = function () {
-          resolve({ book: book, image: fallback });
+          finish(fallback);
         };
         fallback.onerror = function () {
-          resolve({ book: book, image: null });
+          finish(null);
         };
         fallback.src = book.coverUrl;
       };
