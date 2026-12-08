@@ -6,16 +6,9 @@
   }
 
   function isPost() {
-    return STORY.height === 1080;
+    return false;
   }
 
-  function syncCanvasFormat() {
-    const post = !!(els.igFormat && els.igFormat.value === "post");
-    STORY.height = post ? 1080 : 1920;
-    if (els.viewport) els.viewport.classList.toggle("is-post", post);
-    if (els.viewer) els.viewer.classList.toggle("is-post", post);
-    if (els.stage) els.stage.classList.toggle("is-post", post);
-  }
   const THEMES = {
     parchment: { bg: "#f3e6d4", ink: "#2b1c16", muted: "#7a5c4d", accent: "#8f2d2a" },
     midnight: { bg: "#151a24", ink: "#f4efe6", muted: "#b7c0ce", accent: "#d4b483" },
@@ -35,7 +28,6 @@
     readStatus: document.getElementById("status-filter"),
     sort: document.getElementById("sort-filter"),
     perPage: document.getElementById("per-page"),
-    igFormat: document.getElementById("ig-format"),
     includeStats: document.getElementById("include-stats"),
     grid: document.getElementById("book-grid"),
     counts: document.getElementById("counts"),
@@ -55,7 +47,7 @@
     bgPicks: document.getElementById("bg-picks"),
     bgUpload: document.getElementById("bg-upload"),
     bgCredit: document.getElementById("bg-credit"),
-    download: document.getElementById("download-btn"),
+    downloadVideo: document.getElementById("download-video-btn"),
     strip: document.getElementById("story-strip"),
     stage: document.getElementById("story-stage"),
     viewer: document.getElementById("story-viewer"),
@@ -244,12 +236,6 @@
   [els.fontFamily, els.textSize].forEach(function (el) {
     el.addEventListener("change", renderStory);
   });
-  if (els.igFormat) {
-    els.igFormat.addEventListener("change", function () {
-      syncCanvasFormat();
-      renderStory();
-    });
-  }
   els.title.addEventListener("input", debounce(renderStory, 250));
   els.title.addEventListener("focus", function () {
     els.title.dataset.touched = "1";
@@ -274,7 +260,7 @@
     renderLibrary();
     renderStory();
   });
-  els.download.addEventListener("click", downloadStory);
+  if (els.downloadVideo) els.downloadVideo.addEventListener("click", downloadVideo);
   els.prevStory.addEventListener("click", function () {
     showSlide(state.slideIndex - 1);
   });
@@ -286,6 +272,7 @@
     showSlide(state.slideIndex, true);
   });
   document.addEventListener("keydown", function (event) {
+    if (videoRecording) return;
     if (!els.workspace || els.workspace.hidden) return;
     if (event.key === "ArrowLeft") showSlide(state.slideIndex - 1);
     if (event.key === "ArrowRight") showSlide(state.slideIndex + 1);
@@ -1771,9 +1758,14 @@
   let slideDraws = [];
   let motion = null;
   let motionFrame = 0;
+  let motionNow = null;
   let drawingIndex = -1;
   let titleKey = "";
+  let videoRecording = false;
   const MOTION_MS = 1200;
+  const VIDEO_FPS = 20;
+  const VIDEO_FRAME_MS = 1000 / VIDEO_FPS;
+  const VIDEO_HOLD_MS = 1800;
 
   function coverAspect() {
     return 2 / 3;
@@ -1796,7 +1788,7 @@
     const pad = bounds && bounds.pad != null ? bounds.pad : post ? 68 : 32;
     const bottom = bounds && bounds.bottom != null ? bounds.bottom : post ? 92 : 56;
     const top = bounds && bounds.top != null ? bounds.top : post ? 64 : pad;
-    const gap = count && count <= 9 ? 22 : 12;
+    const gap = bounds && bounds.gap != null ? bounds.gap : count && count <= 9 ? 22 : 12;
     const areaW = STORY.width - pad * 2;
     const areaH = Math.max(200, STORY.height - top - bottom);
     const ratio = coverAspect();
@@ -2315,28 +2307,44 @@
     tense: "On the edge",
   };
 
+  function vibeRanksBetter(lenA, ranksA, lenB, ranksB) {
+    if (lenA !== lenB) return lenA > lenB;
+    for (let i = 0; i < ranksA.length; i += 1) {
+      if (ranksA[i] !== ranksB[i]) return ranksA[i] < ranksB[i];
+    }
+    return false;
+  }
+
   function vibeFromMoods(items) {
     const top = items
-      .slice(0, 3)
-      .map(function (item) {
-        return String(item.name || "").toLowerCase();
-      })
-      .filter(function (name) {
+      .filter(function (item) {
+        const name = String(item.name || "").toLowerCase();
         return name && name !== "other";
-      });
+      })
+      .slice(0, 3);
     if (!top.length) return "";
+    const rank = {};
+    top.forEach(function (item, i) {
+      rank[String(item.name).toLowerCase()] = i;
+    });
     let best = null;
     VIBE_RULES.forEach(function (rule) {
-      const hit = rule.need.every(function (mood) {
-        return top.indexOf(mood) !== -1;
+      const ranks = [];
+      for (let i = 0; i < rule.need.length; i += 1) {
+        if (!(rule.need[i] in rank)) return;
+        ranks.push(rank[rule.need[i]]);
+      }
+      ranks.sort(function (a, b) {
+        return a - b;
       });
-      if (!hit) return;
-      const score = rule.need.length * 10 + (rule.need.indexOf(top[0]) !== -1 ? 5 : 0);
-      if (!best || score > best.score) best = { score: score, label: rule.label };
+      if (!best || vibeRanksBetter(rule.need.length, ranks, best.len, best.ranks)) {
+        best = { len: rule.need.length, ranks: ranks, label: rule.label };
+      }
     });
     if (best) return best.label;
-    if (VIBE_SOLO[top[0]]) return VIBE_SOLO[top[0]];
-    return "Mostly " + top[0];
+    const first = String(top[0].name).toLowerCase();
+    if (VIBE_SOLO[first]) return VIBE_SOLO[first];
+    return "Mostly " + first;
   }
 
   function averageRating(books) {
@@ -2421,7 +2429,6 @@
   }
 
   function paintStory() {
-    syncCanvasFormat();
     const token = (renderToken += 1);
     const books = selectedBooks();
     const perPage = booksPerPage();
@@ -2513,9 +2520,10 @@
   }
 
   function motionLinear() {
-    if (prefersReducedMotion()) return 1;
-    if (!motion || motion.done || drawingIndex !== motion.index) return 1;
-    return Math.max(0, Math.min(1, (performance.now() - motion.start) / motion.duration));
+    if (motionNow == null && prefersReducedMotion()) return 1;
+    if (!motion || motion.done || drawingIndex !== motion.index || !motion.duration) return 1;
+    const now = motionNow == null ? performance.now() : motionNow;
+    return Math.max(0, Math.min(1, (now - motion.start) / motion.duration));
   }
 
   function animP() {
@@ -2580,6 +2588,7 @@
   }
 
   function pumpMotion() {
+    if (videoRecording) return;
     window.cancelAnimationFrame(motionFrame);
     if (!motion || motion.done) return;
     function tick() {
@@ -2597,6 +2606,7 @@
   }
 
   function armMotion(index, count) {
+    if (videoRecording) return;
     const i = Math.max(0, Math.min(index, Math.max(0, count - 1)));
     window.cancelAnimationFrame(motionFrame);
     if (prefersReducedMotion()) {
@@ -2607,7 +2617,7 @@
   }
 
   function playSlide(index) {
-    if (!slideDraws.length) return;
+    if (videoRecording || !slideDraws.length) return;
     const i = Math.max(0, Math.min(index, slideDraws.length - 1));
     if (motion && !motion.done && motion.index !== i) settleMotion();
     armMotion(i, slideDraws.length);
@@ -2620,7 +2630,7 @@
     if (key === titleKey) return;
     const first = titleKey === "";
     titleKey = key;
-    if (first || state.slideIndex !== 0 || prefersReducedMotion()) return;
+    if (videoRecording || first || state.slideIndex !== 0 || prefersReducedMotion()) return;
     motion = { index: 0, start: performance.now(), duration: MOTION_MS, done: false };
   }
 
@@ -2675,8 +2685,8 @@
     });
     els.strip.replaceChildren(frag);
     showSlide(keepIndex, true);
-    if (replay && motion && !motion.done) motion.start = performance.now();
-    if (motion && !motion.done) {
+    if (!videoRecording && replay && motion && !motion.done) motion.start = performance.now();
+    if (!videoRecording && motion && !motion.done) {
       if (replay) paintSlide(motion.index);
       pumpMotion();
     }
@@ -2990,8 +3000,8 @@
     if (instant) els.strip.classList.add("no-anim");
     else els.strip.classList.remove("no-anim");
     els.strip.style.transform = "translateX(-" + state.slideIndex * slideWidth() + "px)";
-    els.prevStory.disabled = state.slideIndex === 0;
-    els.nextStory.disabled = state.slideIndex >= total - 1;
+    els.prevStory.disabled = videoRecording || state.slideIndex === 0;
+    els.nextStory.disabled = videoRecording || state.slideIndex >= total - 1;
     const current = els.strip.querySelectorAll(".phone")[state.slideIndex];
     const label = current ? current.querySelector(".phone-label") : null;
     if (els.slideCaption && label) {
@@ -3002,7 +3012,7 @@
         els.strip.classList.remove("no-anim");
       });
     }
-    if (!instant && state.slideIndex !== prev) playSlide(state.slideIndex);
+    if (!videoRecording && !instant && state.slideIndex !== prev) playSlide(state.slideIndex);
   }
 
   function bindSwipe(viewport) {
@@ -3010,6 +3020,7 @@
     let delta = 0;
     let dragging = false;
     viewport.addEventListener("pointerdown", function (event) {
+      if (videoRecording) return;
       dragging = true;
       startX = event.clientX;
       delta = 0;
@@ -3038,7 +3049,7 @@
 
   function makePhone(page, total, label) {
     const wrap = document.createElement("div");
-    wrap.className = "phone" + (STORY.height === 1080 ? " is-post" : "");
+    wrap.className = "phone";
     wrap.dataset.kind = String(label || "story").toLowerCase().replace(/[^a-z0-9]+/g, "-");
     const canvas = document.createElement("canvas");
     canvas.width = STORY.width;
@@ -3159,27 +3170,53 @@
     drawPageMark(ctx, page, total, theme);
   }
 
-  function drawFiveStarSlide(ctx, images, totalFive, theme, page, total) {
-    paintBase(ctx, theme, 3);
-    const post = isPost();
-    ctx.textAlign = "center";
-    const headY = post ? 148 : vy(310);
-    const fiveSubY = headY + Math.round(titleCanvas(theme, post ? 64 : 72) * 0.55) + Math.round(uiCanvas(theme, post ? 24 : 28) * 0.35);
+  function drawStatHeader(ctx, theme, kicker, headline, sub) {
+    const kickerY = vy(220);
+    const headY = vy(310);
+    const subY = headY + Math.round(titleCanvas(theme, 72) * 0.55) + Math.round(uiCanvas(theme, 28) * 0.35);
     fadeUp(ctx, animP(), 16, function () {
+      ctx.textAlign = "center";
       ctx.fillStyle = theme.accent;
       ctx.font = fontUi(theme, 22, "500");
-      ctx.fillText("THE PERFECT SCORES", STORY.width / 2, post ? 72 : vy(220));
+      ctx.fillText(kicker, STORY.width / 2, kickerY);
       ctx.fillStyle = theme.ink;
-      ctx.font = fontTitle(theme, post ? 64 : 72);
-      ctx.fillText("5-star books", STORY.width / 2, headY);
-      ctx.fillStyle = theme.muted;
-      ctx.font = fontUi(theme, post ? 24 : 28);
-      ctx.fillText(totalFive === 1 ? "1 perfect rating" : shownInt(totalFive) + " books you rated 4.75+", STORY.width / 2, fiveSubY);
+      ctx.font = fontTitle(theme, 72);
+      ctx.fillText(headline, STORY.width / 2, headY);
+      if (sub) {
+        ctx.fillStyle = theme.muted;
+        ctx.font = fontUi(theme, 28);
+        ctx.fillText(sub, STORY.width / 2, subY);
+      }
     });
+    return sub ? subY : headY;
+  }
+
+  function fitCoverGrid(count, bounds, maxCellW) {
+    const grid = packGrid(count, 0, bounds);
+    if (!maxCellW || grid.cellW <= maxCellW) return grid;
+    const ratio = coverAspect();
+    grid.cellW = maxCellW;
+    grid.cellH = maxCellW / ratio;
+    const cols = Math.max(1, Math.min(grid.cols, count));
+    const rows = Math.max(1, Math.ceil(count / cols));
+    const gridW = cols * grid.cellW + Math.max(0, cols - 1) * grid.gap;
+    const gridH = rows * grid.cellH + Math.max(0, rows - 1) * grid.gap;
+    const areaW = STORY.width - grid.pad * 2;
+    const areaH = Math.max(200, STORY.height - grid.top - grid.bottom);
+    grid.originX = grid.pad + (areaW - gridW) / 2;
+    grid.originY = grid.top + (areaH - gridH) / 2;
+    return grid;
+  }
+
+  function drawFiveStarSlide(ctx, images, totalFive, theme, page, total) {
+    paintBase(ctx, theme, 3);
+    ctx.textAlign = "center";
+    const sub = totalFive === 1 ? "1 perfect rating" : shownInt(totalFive) + " books you rated 4.75+";
+    const headerBottom = drawStatHeader(ctx, theme, "THE PERFECT SCORES", "5-star books", sub);
     const grid = packGrid(Math.max(images.length, 1), 0, {
-      top: fiveSubY + (post ? 28 : 50),
-      bottom: post ? 84 : 70,
-      pad: post ? 56 : 48,
+      top: headerBottom + 50,
+      bottom: 70,
+      pad: 48,
     });
     images.forEach(function (entry, i) {
       const pos = coverCellOrigin(i, images.length, grid);
@@ -3190,40 +3227,42 @@
 
   function drawSpotlightSlide(ctx, entry, theme, page, total, copy) {
     paintBase(ctx, theme, 4);
-    const post = isPost();
     ctx.textAlign = "center";
-    const headY = post ? 156 : vy(340);
-    fadeUp(ctx, animP(), 16, function () {
-      ctx.fillStyle = theme.accent;
-      ctx.font = fontUi(theme, 22, "500");
-      ctx.fillText(copy.kicker, STORY.width / 2, post ? 78 : vy(240));
-      ctx.fillStyle = theme.ink;
-      ctx.font = fontTitle(theme, post ? 64 : 78);
-      ctx.fillText(copy.headline, STORY.width / 2, headY);
-    });
-    const coverTop = post ? headY + 36 : vy(400);
-    const coverH = Math.min(post ? 460 : vy(630), STORY.height - coverTop - (post ? 220 : vy(260)));
-    const coverW = Math.round(coverH * (2 / 3));
-    const coverX = (STORY.width - coverW) / 2;
-    drawCoverRevealed(ctx, entry, coverX, coverTop, coverW, coverH, theme, delayedP(0.1));
-    ctx.font = fontTitle(theme, post ? 36 : 44);
-    const titleLines = wrapText(ctx, entry && entry.book ? entry.book.title : "", post ? 920 : 860);
-    let y = coverTop + coverH + (post ? 44 : vy(70));
-    const titleGap = Math.round(titleCanvas(theme, post ? 36 : 44) * 1.15);
-    const detailGap = uiCanvas(theme, 30) + 12;
+    const headerBottom = drawStatHeader(ctx, theme, copy.kicker, copy.headline, copy.detail);
+    const cellW = 420;
+    const cellH = Math.round(cellW / coverAspect());
+    const coverX = (STORY.width - cellW) / 2;
+    const titlePx = 42;
+    const authorPx = 28;
+    const titleSize = titleCanvas(theme, titlePx);
+    const authorSize = titleCanvas(theme, authorPx);
+    ctx.font = fontTitle(theme, titlePx);
+    const titleLines = wrapText(ctx, entry && entry.book ? entry.book.title : "", cellW + 120).slice(0, 3);
+    const titleGap = Math.round(titleSize * 1.45);
+    const titleAscent = Math.round(titleSize * 0.8);
+    const gapCover = 80;
+    const gapAuthor = Math.round(titleSize * 1.2);
+    const titleBlock = titleAscent + Math.max(0, titleLines.length - 1) * titleGap;
+    const authorBlock = copy.sub ? gapAuthor + Math.round(authorSize * 0.8) : 0;
+    const stackH = cellH + gapCover + titleBlock + authorBlock;
+    const bodyTop = headerBottom + 48;
+    const bodyBottom = STORY.height - 96;
+    const coverY = bodyTop + Math.max(0, (bodyBottom - bodyTop - stackH) / 2) - 48;
+    drawCoverRevealed(ctx, entry, coverX, coverY, cellW, cellH, theme, delayedP(0.1));
+    const firstTitleY = coverY + cellH + gapCover + titleAscent;
+    const lastTitleY = firstTitleY + Math.max(0, titleLines.length - 1) * titleGap;
     fadeUp(ctx, delayedP(0.42), 18, function () {
+      ctx.textAlign = "center";
       ctx.fillStyle = theme.ink;
-      ctx.font = fontTitle(theme, post ? 36 : 44);
-      let lineY = y;
-      titleLines.slice(0, 3).forEach(function (line) {
-        ctx.fillText(line, STORY.width / 2, lineY);
-        lineY += titleGap;
+      ctx.font = fontTitle(theme, titlePx);
+      titleLines.forEach(function (line, i) {
+        ctx.fillText(line, STORY.width / 2, firstTitleY + i * titleGap);
       });
-      ctx.fillStyle = theme.muted;
-      ctx.font = fontUi(theme, 30);
-      const detailY = y + titleLines.slice(0, 3).length * titleGap + 16;
-      ctx.fillText(copy.detail, STORY.width / 2, detailY);
-      if (copy.sub) ctx.fillText(copy.sub, STORY.width / 2, detailY + detailGap);
+      if (copy.sub) {
+        ctx.fillStyle = theme.muted;
+        ctx.font = fontTitle(theme, authorPx);
+        ctx.fillText(copy.sub, STORY.width / 2, lastTitleY + gapAuthor);
+      }
     });
     drawPageMark(ctx, page, total, theme);
   }
@@ -3239,24 +3278,23 @@
       },
     };
     paintBase(ctx, theme, 5);
-    const post = isPost();
     ctx.textAlign = "center";
-    const headY = post ? 118 : vy(310);
-    fadeUp(ctx, animP(), 16, function () {
-      ctx.fillStyle = theme.accent;
-      ctx.font = fontUi(theme, 22, "500");
-      ctx.fillText(opts.kicker, STORY.width / 2, post ? 64 : vy(220));
-      ctx.fillStyle = theme.ink;
-      ctx.font = fontTitle(theme, post ? 56 : 70);
-      ctx.fillText(opts.headline, STORY.width / 2, headY);
+    const headerBottom = drawStatHeader(ctx, theme, opts.kicker, opts.headline);
+    const grid = packGrid(2, 0, { top: headerBottom + 36, bottom: 96, pad: 48 });
+    const labelH = 52;
+    const captionH = 168;
+    const bodyTop = headerBottom + 36;
+    const bodyBottom = STORY.height - 96;
+    const clusterH = labelH + grid.cellH + captionH;
+    grid.originY = bodyTop + Math.max(0, (bodyBottom - bodyTop - clusterH) / 2) + labelH;
+    const pair = [
+      { entry: longEntry, book: longest, label: opts.leftLabel },
+      { entry: shortEntry, book: shortest, label: opts.rightLabel },
+    ];
+    pair.forEach(function (item, i) {
+      const pos = coverCellOrigin(i, 2, grid);
+      drawPair(ctx, item.entry, item.book, pos.x, pos.y, grid.cellW, grid.cellH, item.label, theme, opts.detail, revealAt(i, 2));
     });
-    const labelSize = post ? Math.round(26 * (theme.size || 1)) : 0;
-    const pairY = post ? headY + Math.round(titleCanvas(theme, 56) * 0.3) + labelSize + 30 : vy(400);
-    const pairH = Math.min(post ? 480 : vy(640), STORY.height - pairY - (post ? 180 : vy(180)));
-    const pairW = Math.round(pairH * (430 / 640));
-    const side = post ? 64 : 90;
-    drawPair(ctx, longEntry, longest, side, pairY, pairW, pairH, opts.leftLabel, theme, opts.detail, revealAt(0, 2));
-    drawPair(ctx, shortEntry, shortest, STORY.width - side - pairW, pairY, pairW, pairH, opts.rightLabel, theme, opts.detail, revealAt(1, 2));
     drawPageMark(ctx, page, total, theme);
   }
 
@@ -3264,32 +3302,22 @@
     const t = reveal == null ? 1 : reveal;
     if (t <= 0.001) return;
     ctx.save();
-    if (t < 0.999) {
-      ctx.globalAlpha *= t;
-      const dir = x + w / 2 < STORY.width / 2 ? -1 : 1;
-      ctx.translate(dir * (1 - t) * 56, (1 - t) * 20);
-    }
+    if (t < 0.999) ctx.globalAlpha *= t;
     ctx.textAlign = "center";
     ctx.fillStyle = theme.muted;
-    if (isPost()) {
-      const labelSize = Math.round(26 * (theme.size || 1));
-      ctx.font = fontTitleExact(theme, labelSize);
-      ctx.fillText(label, x + w / 2, y - 12);
-    } else {
-      ctx.font = fontUi(theme, 26);
-      ctx.fillText(label, x + w / 2, y - 18);
-    }
+    ctx.font = fontUi(theme, 26);
+    ctx.fillText(label, x + w / 2, y - 28);
     drawCover(ctx, entry, x, y, w, h, theme);
     ctx.fillStyle = theme.ink;
     ctx.font = fontTitle(theme, 34);
-    const pairGap = Math.round(titleCanvas(theme, 34) * 1.15);
+    const pairGap = Math.round(titleCanvas(theme, 34) * 1.22);
     wrapText(ctx, book.title, w).slice(0, 2).forEach(function (line, i) {
-      ctx.fillText(line, x + w / 2, y + h + 50 + i * pairGap);
+      ctx.fillText(line, x + w / 2, y + h + 58 + i * pairGap);
     });
     ctx.fillStyle = theme.accent;
     ctx.font = fontUi(theme, 28);
     const detail = detailFn ? detailFn(book) : book.pages + " pages";
-    ctx.fillText(detail, x + w / 2, y + h + 50 + pairGap * 2 + Math.round(uiCanvas(theme, 28) * 0.7));
+    ctx.fillText(detail, x + w / 2, y + h + 58 + pairGap * 2 + Math.round(uiCanvas(theme, 28) * 0.7));
     ctx.restore();
   }
 
@@ -3322,12 +3350,9 @@
     const post = isPost();
     ctx.textAlign = "center";
     fadeUp(ctx, animP(), 16, function () {
-      ctx.fillStyle = theme.accent;
-      ctx.font = fontUi(theme, 22, "500");
-      ctx.fillText("THE BREAKDOWN", STORY.width / 2, post ? STORY.height / 2 - 80 : vy(220));
       ctx.fillStyle = theme.ink;
       ctx.font = fontTitle(theme, post ? 68 : 76);
-      ctx.fillText(headline, STORY.width / 2, post ? STORY.height / 2 : vy(340));
+      ctx.fillText(headline, STORY.width / 2, post ? STORY.height / 2 : vy(300));
       ctx.fillStyle = theme.muted;
       ctx.font = fontUi(theme, 28);
       ctx.fillText(note, STORY.width / 2, post ? STORY.height / 2 + 70 : vy(440));
@@ -3339,17 +3364,13 @@
     paintBase(ctx, theme, 7);
     const post = isPost();
     ctx.textAlign = "center";
-    const kickerY = post ? 76 : vy(200);
     const headSpec = post ? 64 : 76;
     const headY = post
-      ? kickerY + Math.round(titleCanvas(theme, headSpec) * 0.95) + 12
-      : vy(200) + Math.round(uiCanvas(theme, 22) * 0.45) + Math.round(titleCanvas(theme, headSpec) * 0.85);
+      ? 92 + Math.round(titleCanvas(theme, headSpec) * 0.8)
+      : vy(210) + Math.round(titleCanvas(theme, headSpec) * 0.8);
     const vibeText = vibe ? "Your vibe · " + vibe : "";
     const vibeGap = vibeText ? (post ? 52 : 64) : 0;
     fadeUp(ctx, animP(), 16, function () {
-      ctx.fillStyle = theme.accent;
-      ctx.font = fontUi(theme, 22, "500");
-      ctx.fillText("THE BREAKDOWN", STORY.width / 2, kickerY);
       ctx.fillStyle = theme.ink;
       ctx.font = fontTitle(theme, headSpec);
       ctx.fillText(headline, STORY.width / 2, headY);
@@ -3480,12 +3501,8 @@
     paintBase(ctx, theme, 6);
     const post = isPost();
     ctx.textAlign = "center";
-    const kickerY = post ? 72 : vy(240);
-    const headY = post ? kickerY + titleCanvas(theme, 60) + 18 : vy(340);
+    const headY = post ? 92 + titleCanvas(theme, 60) : vy(260);
     fadeUp(ctx, animP(), 16, function () {
-      ctx.fillStyle = theme.accent;
-      ctx.font = fontUi(theme, 22, "500");
-      ctx.fillText("THE BREAKDOWN", STORY.width / 2, kickerY);
       ctx.fillStyle = theme.ink;
       ctx.font = fontTitle(theme, post ? 60 : 76);
       ctx.fillText(headline, STORY.width / 2, headY);
@@ -4007,21 +4024,262 @@
     else els.title.value = "2026 Reads";
   }
 
-  function downloadStory() {
+  function storySlug() {
+    return (els.title.value || "storygraph-stories").toLowerCase().replace(/[^a-z0-9]+/g, "-") || "storygraph-stories";
+  }
+
+  function sleep(ms) {
+    return new Promise(function (resolve) {
+      window.setTimeout(resolve, ms);
+    });
+  }
+
+  function muxerScriptUrl() {
+    const scripts = document.getElementsByTagName("script");
+    for (let i = 0; i < scripts.length; i += 1) {
+      if (scripts[i].src && scripts[i].src.indexOf("app.js") !== -1) {
+        return new URL("mp4-muxer.mjs", scripts[i].src).href;
+      }
+    }
+    return new URL("js/mp4-muxer.mjs", window.location.href).href;
+  }
+
+  function avcCandidates(width, height) {
+    const bitrate = width * height >= 1080 * 1600 ? 4500000 : 2800000;
+    const codecs = ["avc1.4D0028", "avc1.42E01F", "avc1.4D0033", "avc1.640028"];
+    const accel = ["prefer-hardware", "prefer-software"];
+    const list = [];
+    accel.forEach(function (hardwareAcceleration) {
+      codecs.forEach(function (codec) {
+        list.push({
+          codec: codec,
+          width: width,
+          height: height,
+          bitrate: bitrate,
+          framerate: VIDEO_FPS,
+          latencyMode: "realtime",
+          hardwareAcceleration: hardwareAcceleration,
+          avc: { format: "avc" },
+        });
+      });
+    });
+    return list;
+  }
+
+  function pickAvcConfig(width, height) {
+    if (typeof VideoEncoder === "undefined" || !VideoEncoder.isConfigSupported) return Promise.resolve(null);
+    const candidates = avcCandidates(width, height);
+    function next(i) {
+      if (i >= candidates.length) return Promise.resolve(null);
+      return VideoEncoder.isConfigSupported(candidates[i]).then(function (support) {
+        if (support && support.supported) {
+          const config = Object.assign({}, support.config || candidates[i]);
+          config.avc = { format: "avc" };
+          config.latencyMode = "realtime";
+          return config;
+        }
+        return next(i + 1);
+      }, function () {
+        return next(i + 1);
+      });
+    }
+    return next(0);
+  }
+
+  function paintStoryFrame(draws, ctx, index, elapsed, done) {
+    motion = { index: index, start: 0, duration: MOTION_MS, done: !!done };
+    motionNow = done ? MOTION_MS : elapsed;
+    drawingIndex = index;
+    draws[index](ctx);
+    drawingIndex = -1;
+  }
+
+  function markVideoProgress(slide, total) {
+    setStatus("Recording story " + slide + " of " + total + "…");
+    if (els.downloadVideo) els.downloadVideo.textContent = "Recording " + slide + " / " + total + "…";
+  }
+
+  function waitForEncoder(encoder, failed) {
+    if (failed()) return Promise.reject(failed());
+    if (encoder.encodeQueueSize < 24) return Promise.resolve();
+    return new Promise(function (resolve, reject) {
+      function onDequeue() {
+        if (failed()) {
+          encoder.removeEventListener("dequeue", onDequeue);
+          reject(failed());
+          return;
+        }
+        if (encoder.encodeQueueSize < 12) {
+          encoder.removeEventListener("dequeue", onDequeue);
+          resolve();
+        }
+      }
+      encoder.addEventListener("dequeue", onDequeue);
+    });
+  }
+
+  async function recordMp4(draws, canvas, ctx, config, width, height) {
+    const mux = await import(muxerScriptUrl());
+    const target = new mux.ArrayBufferTarget();
+    const muxer = new mux.Muxer({
+      target: target,
+      video: { codec: "avc", width: width, height: height, frameRate: 1000 },
+      fastStart: "in-memory",
+      firstTimestampBehavior: "offset",
+    });
+    let encoderError = null;
+    const durations = Object.create(null);
+    const encoder = new VideoEncoder({
+      output: function (chunk, meta) {
+        const duration = durations[chunk.timestamp] || chunk.duration || Math.round(VIDEO_FRAME_MS * 1000);
+        delete durations[chunk.timestamp];
+        const data = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(data);
+        muxer.addVideoChunkRaw(data, chunk.type, chunk.timestamp, duration, meta);
+      },
+      error: function (error) {
+        encoderError = error || new Error("Could not encode the video.");
+      },
+    });
+    try {
+      encoder.configure(config);
+      const animFrames = Math.max(8, Math.round(MOTION_MS / VIDEO_FRAME_MS));
+      const animDur = Math.round(VIDEO_FRAME_MS * 1000);
+      const holdDur = Math.round(VIDEO_HOLD_MS * 1000);
+      let timestamp = 0;
+      async function encodeCanvas(duration, key) {
+        if (encoderError) throw encoderError;
+        await waitForEncoder(encoder, function () { return encoderError; });
+        durations[timestamp] = duration;
+        const frame = new VideoFrame(canvas, { timestamp: timestamp, duration: duration });
+        encoder.encode(frame, { keyFrame: !!key });
+        frame.close();
+        timestamp += duration;
+      }
+      for (let s = 0; s < draws.length; s += 1) {
+        if (STORY.width !== width || STORY.height !== height) {
+          throw new Error("The story size changed while the video was recording. Try again.");
+        }
+        markVideoProgress(s + 1, draws.length);
+        for (let i = 0; i < animFrames; i += 1) {
+          paintStoryFrame(draws, ctx, s, (i / animFrames) * MOTION_MS, false);
+          await encodeCanvas(animDur, i === 0);
+        }
+        paintStoryFrame(draws, ctx, s, MOTION_MS, true);
+        await encodeCanvas(holdDur, false);
+        await sleep(0);
+      }
+      await encoder.flush();
+      if (encoderError) throw encoderError;
+      muxer.finalize();
+      return new Blob([target.buffer], { type: "video/mp4" });
+    } finally {
+      if (encoder.state !== "closed") encoder.close();
+    }
+  }
+
+  async function recordWebm(draws, canvas, ctx, width, height) {
+    if (typeof MediaRecorder === "undefined" || !canvas.captureStream) {
+      throw new Error("This browser can't record video. Try Chrome or Edge.");
+    }
+    const stream = canvas.captureStream(0);
+    const track = stream.getVideoTracks()[0];
+    let mime = "video/webm";
+    if (MediaRecorder.isTypeSupported("video/webm;codecs=vp8")) mime = "video/webm;codecs=vp8";
+    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 3500000 });
+    const chunks = [];
+    rec.ondataavailable = function (event) {
+      if (event.data && event.data.size) chunks.push(event.data);
+    };
+    const stopped = new Promise(function (resolve, reject) {
+      rec.addEventListener("stop", function () { resolve(); });
+      rec.addEventListener("error", function () { reject(new Error("Could not record the video.")); });
+    });
+    rec.start();
+    const animFrames = Math.max(8, Math.round(MOTION_MS / VIDEO_FRAME_MS));
+    try {
+      for (let s = 0; s < draws.length; s += 1) {
+        if (STORY.width !== width || STORY.height !== height) {
+          throw new Error("The story size changed while the video was recording. Try again.");
+        }
+        markVideoProgress(s + 1, draws.length);
+        const start = performance.now();
+        for (let i = 0; i < animFrames; i += 1) {
+          paintStoryFrame(draws, ctx, s, (i / animFrames) * MOTION_MS, false);
+          if (track.requestFrame) track.requestFrame();
+          const wait = start + (i + 1) * VIDEO_FRAME_MS - performance.now();
+          if (wait > 0) await sleep(wait);
+        }
+        paintStoryFrame(draws, ctx, s, MOTION_MS, true);
+        if (track.requestFrame) track.requestFrame();
+        await sleep(VIDEO_HOLD_MS);
+      }
+      rec.stop();
+      await stopped;
+      return new Blob(chunks, { type: mime });
+    } catch (error) {
+      if (rec.state !== "inactive") rec.stop();
+      throw error;
+    }
+  }
+
+  function saveVideoBlob(blob) {
+    const ext = blob.type.indexOf("mp4") !== -1 ? "mp4" : "webm";
+    const link = document.createElement("a");
+    const url = URL.createObjectURL(blob);
+    link.href = url;
+    link.download = storySlug() + "." + ext;
+    link.click();
+    window.setTimeout(function () {
+      URL.revokeObjectURL(url);
+    }, 4000);
+    return ext;
+  }
+
+  function downloadVideo() {
+    if (videoRecording) return;
+    if (!slideDraws.length) return;
+    if (els.storyLoading && !els.storyLoading.hidden) {
+      setStatus("Wait for the covers to finish loading, then download the video.");
+      return;
+    }
+    const draws = slideDraws.slice();
+    const width = STORY.width;
+    const height = STORY.height;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
+    if (!ctx) {
+      setStatus("Could not record the video.");
+      return;
+    }
     settleMotion();
-    const canvases = els.strip.querySelectorAll("canvas");
-    if (!canvases.length) return;
-    const slug = (els.title.value || "storygraph-stories").toLowerCase().replace(/[^a-z0-9]+/g, "-") || "storygraph-stories";
-    canvases.forEach(function (canvas, i) {
-      window.setTimeout(function () {
-        const link = document.createElement("a");
-        const n = String(i + 1).padStart(2, "0");
-        const phone = canvas.parentNode;
-        const kind = (phone && phone.dataset && phone.dataset.kind) || (i === 0 ? "title" : "slide-" + (i + 1));
-        link.download = n + "-" + slug + "-" + kind + ".png";
-        link.href = canvas.toDataURL("image/png");
-        link.click();
-      }, i * 450);
+    videoRecording = true;
+    if (els.downloadVideo) els.downloadVideo.disabled = true;
+    showSlide(state.slideIndex, true);
+    setStatus("Recording story 1 of " + draws.length + "…");
+    function finishRecording() {
+      motionNow = null;
+      videoRecording = false;
+      motion = { index: state.slideIndex, start: 0, duration: MOTION_MS, done: true };
+      paintSlide(state.slideIndex);
+      if (els.downloadVideo) {
+        els.downloadVideo.disabled = false;
+        els.downloadVideo.textContent = "Download video";
+      }
+      showSlide(state.slideIndex, true);
+    }
+    pickAvcConfig(width, height).then(function (config) {
+      if (config) return recordMp4(draws, canvas, ctx, config, width, height);
+      return recordWebm(draws, canvas, ctx, width, height);
+    }).then(function (blob) {
+      const ext = saveVideoBlob(blob);
+      const seconds = Math.round((draws.length * (MOTION_MS + VIDEO_HOLD_MS)) / 1000);
+      setStatus("Video downloaded (" + seconds + "s, ." + ext + ").");
+    }).then(finishRecording, function (error) {
+      setStatus(error && error.message ? error.message : "Could not record the video.");
+      finishRecording();
     });
   }
 
