@@ -375,6 +375,7 @@
       format: "",
       tags: [],
       pages: null,
+      daysToFinish: null,
       pubYear: null,
       genres: [],
       coverUrl: null,
@@ -396,6 +397,7 @@
     const paceI = findCol(header, "pace");
     const formatI = findCol(header, "format");
     const tagsI = findCol(header, "tags");
+    const pagesI = findCol(header, "pages", "number of pages");
 
     return rows
       .slice(1)
@@ -427,6 +429,9 @@
         book.pace = get(row, paceI);
         book.format = get(row, formatI);
         book.tags = splitList(get(row, tagsI));
+        const pages = parseInt(get(row, pagesI), 10);
+        book.pages = isNaN(pages) || pages <= 0 ? null : pages;
+        book.daysToFinish = readDays(get(row, datesI));
         return book;
       })
       .filter(function (book) {
@@ -592,6 +597,30 @@
     const dayFirst = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
     if (dayFirst) return new Date(Number(dayFirst[3]), Number(dayFirst[2]) - 1, Number(dayFirst[1]));
     return null;
+  }
+
+  function readDays(datesRead) {
+    const parts = String(datesRead || "").split(",");
+    for (let i = 0; i < parts.length; i += 1) {
+      const days = spanDays(parts[i]);
+      if (days != null) return days;
+    }
+    return null;
+  }
+
+  function spanDays(part) {
+    const text = String(part || "").trim();
+    if (!text) return null;
+    const slash = text.match(/(\d{4}\/\d{1,2}\/\d{1,2})\s*-\s*(\d{4}\/\d{1,2}\/\d{1,2})/);
+    const iso = text.match(/(\d{4}-\d{1,2}-\d{1,2})\s*-\s*(\d{4}-\d{1,2}-\d{1,2})/);
+    const match = slash || iso;
+    if (!match) return null;
+    const start = parseLooseDate(match[1]);
+    const end = parseLooseDate(match[2]);
+    if (!start || !end) return null;
+    const days = Math.round((end.getTime() - start.getTime()) / 86400000);
+    if (days < 0) return null;
+    return days < 1 ? 1 : days;
   }
 
   function splitCsv(text) {
@@ -1962,12 +1991,19 @@
           })
         : [];
     if (moodCounts.length >= 2) {
+      const moodItems = withOther(moodCounts, 6).map(function (item) {
+        return {
+          name: item.name === "Other" ? "Other" : titleWord(item.name),
+          count: item.count,
+        };
+      });
+      const vibe = vibeFromMoods(moodCounts);
       slides.push({
         kind: "moods",
         label: "Moods",
         books: [],
         draw: function (ctx, images, theme, page, total) {
-          drawPieSlide(ctx, "The mood", moodCounts.slice(0, 6), theme, page, total);
+          drawPieSlide(ctx, "The mood", moodItems, theme, page, total, vibe);
         },
       });
     } else if (genreCounts.length >= 2) {
@@ -2082,25 +2118,225 @@
       if (!book.month) return;
       counts[book.month] = (counts[book.month] || 0) + 1;
     });
-    let best = null;
+    let bestCount = 0;
     Object.keys(counts).forEach(function (month) {
-      if (!best || counts[month] > best.count) best = { month: Number(month), count: counts[month] };
+      if (counts[month] > bestCount) bestCount = counts[month];
     });
-    return best;
+    if (!bestCount) return null;
+    const months = Object.keys(counts)
+      .map(Number)
+      .filter(function (month) {
+        return counts[month] === bestCount;
+      })
+      .sort(function (a, b) {
+        return a - b;
+      });
+    return { months: months, count: bestCount };
   }
 
   function topAuthor(books) {
     const counts = {};
+    const order = [];
     books.forEach(function (book) {
       const name = firstAuthor(book.authors);
       if (!name) return;
+      if (!counts[name]) order.push(name);
       counts[name] = (counts[name] || 0) + 1;
     });
-    let best = null;
-    Object.keys(counts).forEach(function (name) {
-      if (!best || counts[name] > best.count) best = { name: name, count: counts[name] };
+    let bestCount = 0;
+    order.forEach(function (name) {
+      if (counts[name] > bestCount) bestCount = counts[name];
     });
-    return best && best.count >= 2 ? best : null;
+    if (bestCount < 2) return null;
+    return {
+      names: order.filter(function (name) {
+        return counts[name] === bestCount;
+      }),
+      count: bestCount,
+    };
+  }
+
+  function totalPages(books) {
+    return books.reduce(function (sum, book) {
+      return sum + (book.pages > 0 ? book.pages : 0);
+    }, 0);
+  }
+
+  function averageFinishDays(books) {
+    const known = books.filter(function (book) {
+      return book.daysToFinish != null && book.daysToFinish > 0;
+    });
+    if (!known.length) return null;
+    const sum = known.reduce(function (total, book) {
+      return total + book.daysToFinish;
+    }, 0);
+    return Math.max(1, Math.round(sum / known.length));
+  }
+
+  function joinStatNames(names) {
+    if (names.length <= 1) return names[0] || "";
+    if (names.length === 2) return names[0] + " & " + names[1];
+    return names[0] + ", " + names[1] + " & " + (names.length - 2) + " more";
+  }
+
+  function recapLines(books) {
+    const lines = [];
+    const avg = averageRating(books);
+    const busy = busiestMonth(books);
+    const author = topAuthor(books);
+    const pages = totalPages(books);
+    const days = averageFinishDays(books);
+    if (avg != null) lines.push("Average rating: " + avg + " ★");
+    if (busy) {
+      const label = busy.months.length > 1 ? "Busiest months: " : "Busiest month: ";
+      lines.push(label + joinStatNames(busy.months.map(function (month) {
+        return MONTH_NAMES[month - 1];
+      })));
+    }
+    if (author) {
+      const label = author.names.length > 1 ? "Most read authors: " : "Most read author: ";
+      lines.push(label + joinStatNames(author.names));
+    }
+    if (pages) lines.push("Pages logged: " + pages.toLocaleString());
+    if (days != null) lines.push("Average time to finish: " + days + (days === 1 ? " day" : " days"));
+    return lines;
+  }
+
+  function monthSeries(books) {
+    const bookCounts = [];
+    const pageCounts = [];
+    for (let i = 0; i < 12; i += 1) {
+      bookCounts.push(0);
+      pageCounts.push(0);
+    }
+    books.forEach(function (book) {
+      if (!book.month || book.month < 1 || book.month > 12) return;
+      const index = book.month - 1;
+      bookCounts[index] += 1;
+      if (book.pages > 0) pageCounts[index] += book.pages;
+    });
+    return { books: bookCounts, pages: pageCounts };
+  }
+
+  function niceCeiling(value, steps) {
+    if (value <= 0) return steps;
+    const rough = value / steps;
+    const mag = Math.pow(10, Math.floor(Math.log10(rough)));
+    const norm = rough / mag;
+    let nice = 10;
+    if (norm <= 1) nice = 1;
+    else if (norm <= 2) nice = 2;
+    else if (norm <= 2.5) nice = 2.5;
+    else if (norm <= 5) nice = 5;
+    const max = nice * mag * steps;
+    return max + 0.0001 < value ? niceCeiling(value * 1.01, steps) : max;
+  }
+
+  function niceBookMax(value) {
+    if (value <= 2) return 2;
+    if (value <= 4) return 4;
+    if (value <= 6) return 6;
+    if (value <= 8) return 8;
+    if (value <= 10) return 10;
+    return niceCeiling(value, 4);
+  }
+
+  function withOther(counts, limit) {
+    if (counts.length <= limit) return counts.slice();
+    const head = counts.slice(0, limit - 1);
+    const extra = counts.slice(limit - 1).reduce(function (sum, item) {
+      return sum + item.count;
+    }, 0);
+    if (extra > 0) head.push({ name: "Other", count: extra });
+    return head;
+  }
+
+  function titleWord(name) {
+    const text = String(name || "");
+    if (!text) return "";
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+
+  const VIBE_RULES = [
+    { need: ["emotional", "adventurous", "dark"], label: "Beautifully haunted" },
+    { need: ["reflective", "adventurous", "dark"], label: "Existential adventurer" },
+    { need: ["reflective", "emotional", "dark"], label: "Quietly haunted" },
+    { need: ["adventurous", "hopeful", "dark"], label: "Hope in the dark" },
+    { need: ["emotional", "dark"], label: "Beautifully haunted" },
+    { need: ["adventurous", "dark"], label: "Existential adventurer" },
+    { need: ["reflective", "dark"], label: "After-dark thinker" },
+    { need: ["emotional", "reflective"], label: "Tender and thoughtful" },
+    { need: ["emotional", "sad"], label: "Bittersweet heart" },
+    { need: ["emotional", "hopeful"], label: "Hopeful heart" },
+    { need: ["emotional", "romantic"], label: "Hopeless romantic" },
+    { need: ["emotional", "adventurous"], label: "Heart on the road" },
+    { need: ["mysterious", "dark"], label: "Shadow chaser" },
+    { need: ["mysterious", "tense"], label: "On the case" },
+    { need: ["mysterious", "adventurous"], label: "Curious explorer" },
+    { need: ["mysterious", "reflective"], label: "Quiet enigma" },
+    { need: ["hopeful", "adventurous"], label: "Hopeful adventurer" },
+    { need: ["hopeful", "lighthearted"], label: "Sunny side" },
+    { need: ["hopeful", "relaxing"], label: "Soft landing" },
+    { need: ["hopeful", "inspiring"], label: "Lit from within" },
+    { need: ["funny", "lighthearted"], label: "Easy laughter" },
+    { need: ["funny", "emotional"], label: "Laughing and aching" },
+    { need: ["funny", "adventurous"], label: "Chaotic good" },
+    { need: ["romantic", "adventurous"], label: "Star-crossed" },
+    { need: ["romantic", "hopeful"], label: "Starry optimist" },
+    { need: ["sad", "dark"], label: "Midnight melancholy" },
+    { need: ["sad", "reflective"], label: "Gentle melancholy" },
+    { need: ["tense", "adventurous"], label: "High-wire" },
+    { need: ["tense", "dark"], label: "Pulse in the dark" },
+    { need: ["relaxing", "lighthearted"], label: "Cozy escape" },
+    { need: ["informative", "challenging"], label: "Deep study" },
+    { need: ["informative", "inspiring"], label: "Curious spark" },
+    { need: ["informative", "reflective"], label: "Quiet scholar" },
+    { need: ["challenging", "dark"], label: "Unflinching" },
+    { need: ["challenging", "reflective"], label: "Heavy thoughts" },
+    { need: ["lighthearted", "adventurous"], label: "Sunny wanderer" },
+    { need: ["inspiring", "adventurous"], label: "Bold and rising" },
+  ];
+
+  const VIBE_SOLO = {
+    adventurous: "Restless wanderer",
+    challenging: "In it for the hard parts",
+    dark: "After-dark reader",
+    emotional: "All feeling",
+    funny: "Here for the jokes",
+    hopeful: "Looking for light",
+    informative: "Here to learn",
+    inspiring: "Looking up",
+    lighthearted: "Keeping it light",
+    mysterious: "Drawn to riddles",
+    reflective: "Quiet mind",
+    relaxing: "Reading to exhale",
+    romantic: "In it for the love",
+    sad: "Tender and blue",
+    tense: "On the edge",
+  };
+
+  function vibeFromMoods(items) {
+    const top = items
+      .slice(0, 3)
+      .map(function (item) {
+        return String(item.name || "").toLowerCase();
+      })
+      .filter(function (name) {
+        return name && name !== "other";
+      });
+    if (!top.length) return "";
+    let best = null;
+    VIBE_RULES.forEach(function (rule) {
+      const hit = rule.need.every(function (mood) {
+        return top.indexOf(mood) !== -1;
+      });
+      if (!hit) return;
+      const score = rule.need.length * 10 + (rule.need.indexOf(top[0]) !== -1 ? 5 : 0);
+      if (!best || score > best.score) best = { score: score, label: rule.label };
+    });
+    if (best) return best.label;
+    if (VIBE_SOLO[top[0]]) return VIBE_SOLO[top[0]];
+    return "Mostly " + top[0];
   }
 
   function averageRating(books) {
@@ -2486,6 +2722,29 @@
     return (weight ? weight + " " : "") + uiCanvas(theme, px) + "px '" + theme.font + "', Outfit, sans-serif";
   }
 
+  function fitTitle(ctx, theme, text, maxW, specPx) {
+    let size = titleCanvas(theme, specPx);
+    ctx.font = fontTitleExact(theme, size);
+    while (size > 22 && ctx.measureText(text).width > maxW) {
+      size -= 1;
+      ctx.font = fontTitleExact(theme, size);
+    }
+    return size;
+  }
+
+  function paintRecapLine(ctx, theme, line, y) {
+    const maxW = STORY.width - 120;
+    let size = uiCanvas(theme, isPost() ? 26 : 32);
+    ctx.font = size + "px '" + theme.font + "', Outfit, sans-serif";
+    while (size > 26 && ctx.measureText(line).width > maxW) {
+      size -= 2;
+      ctx.font = size + "px '" + theme.font + "', Outfit, sans-serif";
+    }
+    ctx.fillStyle = theme.ink;
+    ctx.textAlign = "center";
+    ctx.fillText(line, STORY.width / 2, y);
+  }
+
   function ensureThemeFont(theme) {
     if (!document.fonts || !document.fonts.load) return Promise.resolve();
     return document.fonts.load(fontTitle(theme, 80)).catch(function () {
@@ -2828,89 +3087,75 @@
 
   function drawRecapSlide(ctx, books, theme, page, total) {
     paintBase(ctx, theme, 2);
-    ctx.textAlign = "center";
-    const avg = averageRating(books);
-    const busy = busiestMonth(books);
-    const author = topAuthor(books);
-    const lines = [];
-    if (avg != null) lines.push("Average rating  " + avg + " ★");
-    if (busy) lines.push(MONTH_NAMES[busy.month - 1] + " was busiest · " + busy.count);
-    if (author) lines.push("Most-read author  " + author.name + " (" + author.count + ")");
-    const pagesKnown = books.filter(function (book) {
-      return book.pages;
-    });
-    if (pagesKnown.length) {
-      const totalPages = pagesKnown.reduce(function (sum, book) {
-        return sum + book.pages;
-      }, 0);
-      lines.push("About " + totalPages.toLocaleString() + " pages logged");
-    }
+    const post = isPost();
+    const lines = recapLines(books);
     const countLabel = books.length === 1 ? "book" : "books";
-    if (isPost()) {
-      const countSize = titleCanvas(theme, 148);
-      const labelSize = uiCanvas(theme, 30);
-      const lineSize = uiCanvas(theme, 26);
-      const lineGap = lineSize + 16;
-      const block = uiCanvas(theme, 20) + 28 + countSize + labelSize + 28 + lines.length * lineGap;
-      let y = Math.max(78, (STORY.height - block) / 2);
-      ctx.fillStyle = theme.accent;
-      ctx.font = fontUi(theme, 20, "500");
-      fadeUp(ctx, animP(), 16, function () {
-        ctx.fillText("THE RECAP", STORY.width / 2, y);
-      });
-      y += countSize + 8;
-      ctx.fillStyle = theme.ink;
-      ctx.font = fontTitle(theme, 148);
-      fadeUp(ctx, delayedP(0.08), 22, function () {
-        ctx.fillText(String(shownInt(books.length)), STORY.width / 2, y);
-      });
-      y += labelSize + 6;
-      ctx.font = fontUi(theme, 30);
-      ctx.fillStyle = theme.muted;
-      fadeUp(ctx, delayedP(0.16), 14, function () {
-        ctx.fillText(countLabel, STORY.width / 2, y);
-      });
-      y += lineSize + 28;
-      ctx.fillStyle = theme.ink;
-      ctx.font = fontUi(theme, 26);
-      lines.forEach(function (line, i) {
-        fadeUp(ctx, revealAt(i, Math.max(lines.length, 1)), 16, function () {
-          ctx.fillText(line, STORY.width / 2, y);
-        });
-        y += lineGap;
-      });
-      drawPageMark(ctx, page, total, theme);
-      return;
-    }
+    const showChart = books.some(function (book) {
+      return book.month;
+    });
+    const countPx = post ? 132 : 172;
+    const countSize = titleCanvas(theme, countPx);
+    const kickerSize = uiCanvas(theme, 20);
+    const labelSize = uiCanvas(theme, post ? 24 : 30);
+    const lineGap = uiCanvas(theme, post ? 24 : 28) + (post ? 26 : 36);
+    const kickerAscent = Math.round(kickerSize * 0.78);
+    const kickerToCount = Math.round(countSize * 0.88) + (post ? 14 : 22);
+    const countToLabel = Math.round(labelSize * 0.9) + (post ? 4 : 8);
+    const labelToLines = Math.round(lineGap * 0.72) + (post ? 16 : 28);
+    const linesH = lines.length * lineGap;
+    const recapH = kickerAscent + kickerToCount + countToLabel + labelToLines + linesH;
+    const chartGap = showChart ? (post ? 28 : 40) : 0;
+    const legendLead = post ? 46 : 52;
+    const monthTail = post ? 34 : 42;
+    const topPad = post ? 24 : 56;
+    const bottomPad = post ? 70 : 96;
+    const room =
+      STORY.height - topPad - bottomPad - recapH - (showChart ? chartGap + legendLead + monthTail : 0);
+    const plotH = showChart ? Math.max(post ? 140 : 240, Math.min(post ? 190 : 420, room)) : 0;
+    const chartH = showChart ? chartGap + legendLead + plotH + monthTail : 0;
+    const slack = STORY.height - topPad - bottomPad - recapH - chartH;
+    const free = Math.max(0, slack);
+    // Keep a modest, even gap between the count, the stats, and the chart.
+    // The rest of the slack stays in the outer margins.
+    const open = showChart ? Math.min(Math.round(free * 0.36), post ? 44 : 100) : 0;
+    const above = (free - open) / 2;
+    const kickerY = topPad + kickerAscent + above;
+    const lineAscent = Math.round(uiCanvas(theme, post ? 26 : 32) * 0.72);
+    const legendAscent = Math.round((post ? 22 : 26) * 0.5);
+    const linesShift =
+      showChart && lines.length
+        ? Math.max(0, Math.min(open, (chartGap + open - labelToLines + lineAscent - legendAscent) / 2))
+        : 0;
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
     ctx.fillStyle = theme.accent;
-    ctx.font = fontUi(theme, 22, "500");
+    ctx.font = fontUi(theme, 20, "500");
     fadeUp(ctx, animP(), 16, function () {
-      ctx.fillText("THE RECAP", STORY.width / 2, vy(280));
+      ctx.fillText("THE RECAP", STORY.width / 2, kickerY);
     });
+    const countY = kickerY + kickerToCount;
     ctx.fillStyle = theme.ink;
-    ctx.font = fontTitle(theme, 140);
+    ctx.font = fontTitle(theme, countPx);
     fadeUp(ctx, delayedP(0.08), 22, function () {
-      ctx.fillText(String(shownInt(books.length)), STORY.width / 2, vy(480));
+      ctx.fillText(String(shownInt(books.length)), STORY.width / 2, countY);
     });
-    ctx.font = fontUi(theme, 36);
+    const labelY = countY + countToLabel;
+    ctx.font = fontUi(theme, post ? 24 : 30);
     ctx.fillStyle = theme.muted;
     fadeUp(ctx, delayedP(0.16), 14, function () {
-      ctx.fillText(
-        countLabel,
-        STORY.width / 2,
-        vy(480) + Math.round(titleCanvas(theme, 140) * 0.28) + Math.round(uiCanvas(theme, 36) * 0.7)
-      );
+      ctx.fillText(countLabel, STORY.width / 2, labelY);
     });
-    ctx.fillStyle = theme.ink;
-    ctx.font = fontUi(theme, 34);
-    let y = vy(760);
-    const recapGap = uiCanvas(theme, 34) + 28;
+    let y = labelY + labelToLines + linesShift;
     lines.forEach(function (line, i) {
       fadeUp(ctx, revealAt(i, Math.max(lines.length, 1)), 16, function () {
-        ctx.fillText(line, STORY.width / 2, y);
+        paintRecapLine(ctx, theme, line, y);
       });
-      y += recapGap;
+      y += lineGap;
     });
+    if (showChart) drawMonthChart(ctx, books, theme, y - lineGap + chartGap + open - linesShift, plotH);
+    ctx.textBaseline = "alphabetic";
+    ctx.textAlign = "center";
     drawPageMark(ctx, page, total, theme);
   }
 
@@ -3090,21 +3335,31 @@
     drawPageMark(ctx, page, total, theme);
   }
 
-  function drawPieSlide(ctx, headline, items, theme, page, total) {
+  function drawPieSlide(ctx, headline, items, theme, page, total, vibe) {
     paintBase(ctx, theme, 7);
     const post = isPost();
     ctx.textAlign = "center";
     const kickerY = post ? 76 : vy(200);
+    const headSpec = post ? 64 : 76;
     const headY = post
-      ? kickerY + Math.round(titleCanvas(theme, 64) * 0.95) + 12
-      : vy(200) + Math.round(uiCanvas(theme, 22) * 0.45) + Math.round(titleCanvas(theme, 76) * 0.85);
+      ? kickerY + Math.round(titleCanvas(theme, headSpec) * 0.95) + 12
+      : vy(200) + Math.round(uiCanvas(theme, 22) * 0.45) + Math.round(titleCanvas(theme, headSpec) * 0.85);
+    const vibeText = vibe ? "Your vibe · " + vibe : "";
+    const vibeGap = vibeText ? (post ? 52 : 64) : 0;
     fadeUp(ctx, animP(), 16, function () {
       ctx.fillStyle = theme.accent;
       ctx.font = fontUi(theme, 22, "500");
       ctx.fillText("THE BREAKDOWN", STORY.width / 2, kickerY);
       ctx.fillStyle = theme.ink;
-      ctx.font = fontTitle(theme, post ? 64 : 76);
+      ctx.font = fontTitle(theme, headSpec);
       ctx.fillText(headline, STORY.width / 2, headY);
+      if (vibeText) {
+        const vibeY = headY + Math.round(titleCanvas(theme, headSpec) * 0.42) + (post ? 20 : 28);
+        ctx.textAlign = "center";
+        fitTitle(ctx, theme, vibeText, STORY.width - 140, post ? 32 : 40);
+        ctx.fillStyle = theme.accent;
+        ctx.fillText(vibeText, STORY.width / 2, vibeY);
+      }
     });
 
     const sum = items.reduce(function (n, item) {
@@ -3128,7 +3383,7 @@
     const legendRows = Math.max(1, leftN);
     const legendBottom = STORY.height - (post ? 148 : Math.max(96, uiCanvas(theme, 24) + 40));
     const legendY = legendBottom - legendRows * rowH;
-    const pieTop = headY + Math.round(titleCanvas(theme, post ? 64 : 76) * 0.25) + (post ? 16 : 24);
+    const pieTop = headY + Math.round(titleCanvas(theme, headSpec) * 0.25) + (post ? 16 : 24) + vibeGap;
     const pieBottom = legendY - (post ? 18 : 28);
     const cx = STORY.width / 2;
     const cy = (pieTop + pieBottom) / 2;
@@ -3269,6 +3524,204 @@
       y += step;
     });
     drawPageMark(ctx, page, total, theme);
+  }
+
+  function drawMonthChart(ctx, books, theme, legendY, plotH) {
+    const post = isPost();
+    const dark = hexLum(theme.bg) < 0.45;
+    const booksColor = dark ? "#9ec4f5" : "#3d7ec8";
+    const pagesColor = dark ? "#f0a598" : "#d4544a";
+    const series = monthSeries(books);
+    const bookMax = niceBookMax(Math.max.apply(null, series.books.concat([1])));
+    const pageMaxRaw = Math.max.apply(null, series.pages.concat([0]));
+    const pageMax = pageMaxRaw > 0 ? niceCeiling(pageMaxRaw, 4) : 0;
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    function axisTicks(max) {
+      const ticks = [0];
+      if (!(max > 0)) return ticks;
+      let step = 1;
+      if (max > 6) {
+        const rough = max / 4;
+        const mag = Math.pow(10, Math.floor(Math.log10(rough)));
+        const norm = rough / mag;
+        const nice = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+        step = nice * mag;
+      }
+      for (let value = step; value < max - step * 0.001; value += step) {
+        ticks.push(Math.round(value * 1000) / 1000);
+      }
+      ticks.push(Math.round(max * 1000) / 1000);
+      return ticks;
+    }
+    function formatTick(value) {
+      return String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    }
+    const bookTicks = axisTicks(bookMax);
+    const pageTicks = pageMax ? axisTicks(pageMax) : [];
+    const plotY = legendY + (post ? 46 : 52);
+    const monthsY = plotY + plotH + (post ? 12 : 16);
+    const tickPx = post ? 18 : 22;
+    ctx.font = fontTitleExact(theme, tickPx);
+    let maxLeft = 24;
+    let maxRight = 0;
+    bookTicks.forEach(function (tick) {
+      maxLeft = Math.max(maxLeft, ctx.measureText(formatTick(tick)).width);
+    });
+    pageTicks.forEach(function (tick) {
+      maxRight = Math.max(maxRight, ctx.measureText(formatTick(tick)).width);
+    });
+    const inset = post ? 64 : 88;
+    const plotX = inset + maxLeft + 18;
+    const plotRight = inset + (pageMax ? maxRight + 18 : 28);
+    const plotW = STORY.width - plotX - plotRight;
+
+    fadeUp(ctx, delayedP(0.22), 10, function () {
+      const items = [{ color: booksColor, label: "Books read" }];
+      if (pageMax) items.push({ color: pagesColor, label: "Pages read" });
+      const legendPx = post ? 22 : 26;
+      ctx.font = fontTitleExact(theme, legendPx);
+      const swatch = post ? 36 : 44;
+      const gap = post ? 36 : 48;
+      let totalW = 0;
+      items.forEach(function (item, i) {
+        item.w = swatch + 14 + ctx.measureText(item.label).width;
+        totalW += item.w;
+        if (i) totalW += gap;
+      });
+      let x = (STORY.width - totalW) / 2;
+      items.forEach(function (item) {
+        ctx.strokeStyle = item.color;
+        ctx.lineWidth = post ? 4 : 5;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(x, legendY);
+        ctx.lineTo(x + swatch, legendY);
+        ctx.stroke();
+        ctx.fillStyle = theme.ink;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(item.label, x + swatch + 14, legendY + 1);
+        x += item.w + gap;
+      });
+      ctx.textBaseline = "alphabetic";
+    });
+
+    ctx.save();
+    ctx.lineWidth = post ? 1.5 : 2;
+    ctx.font = fontTitleExact(theme, tickPx);
+    ctx.textBaseline = "middle";
+    const gridYs = [];
+    function gridLine(frac) {
+      const y = plotY + plotH - frac * plotH;
+      for (let i = 0; i < gridYs.length; i += 1) {
+        if (Math.abs(gridYs[i] - y) < 1.5) return y;
+      }
+      gridYs.push(y);
+      ctx.strokeStyle = hexToRgba(theme.ink, frac < 0.001 ? 0.55 : 0.16);
+      ctx.beginPath();
+      ctx.moveTo(plotX, y);
+      ctx.lineTo(plotX + plotW, y);
+      ctx.stroke();
+      return y;
+    }
+    bookTicks.forEach(function (tick) {
+      const y = gridLine(bookMax ? tick / bookMax : 0);
+      ctx.fillStyle = theme.muted;
+      ctx.textAlign = "right";
+      ctx.fillText(formatTick(tick), plotX - 12, y);
+    });
+    pageTicks.forEach(function (tick) {
+      const y = gridLine(pageMax ? tick / pageMax : 0);
+      ctx.fillStyle = theme.muted;
+      ctx.textAlign = "left";
+      ctx.fillText(formatTick(tick), plotX + plotW + 12, y);
+    });
+    ctx.restore();
+
+    function yFor(value, max) {
+      if (!max) return plotY + plotH;
+      return plotY + plotH - (value / max) * plotH;
+    }
+    function pointsFor(values, max) {
+      return values.map(function (value, i) {
+        return { x: plotX + (i / 11) * plotW, y: yFor(value, max) };
+      });
+    }
+    function trace(pts) {
+      ctx.beginPath();
+      if (pts.length < 2) {
+        if (pts.length) ctx.moveTo(pts[0].x, pts[0].y);
+        return;
+      }
+      const n = pts.length - 1;
+      const slope = [];
+      for (let i = 0; i < n; i += 1) {
+        const dx = pts[i + 1].x - pts[i].x;
+        slope.push(dx ? (pts[i + 1].y - pts[i].y) / dx : 0);
+      }
+      const tangent = new Array(pts.length);
+      tangent[0] = slope[0];
+      tangent[n] = slope[n - 1];
+      for (let i = 1; i < n; i += 1) {
+        if (slope[i - 1] * slope[i] <= 0) tangent[i] = 0;
+        else tangent[i] = (slope[i - 1] + slope[i]) / 2;
+      }
+      for (let i = 0; i < n; i += 1) {
+        if (Math.abs(slope[i]) < 1e-6) {
+          tangent[i] = 0;
+          tangent[i + 1] = 0;
+        } else {
+          const a = tangent[i] / slope[i];
+          const b = tangent[i + 1] / slope[i];
+          const h = a * a + b * b;
+          if (h > 9) {
+            const t = 3 / Math.sqrt(h);
+            tangent[i] = t * a * slope[i];
+            tangent[i + 1] = t * b * slope[i];
+          }
+        }
+      }
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 0; i < n; i += 1) {
+        const dx = (pts[i + 1].x - pts[i].x) / 3;
+        ctx.bezierCurveTo(
+          pts[i].x + dx,
+          pts[i].y + tangent[i] * dx,
+          pts[i + 1].x - dx,
+          pts[i + 1].y - tangent[i + 1] * dx,
+          pts[i + 1].x,
+          pts[i + 1].y
+        );
+      }
+    }
+    function strokeSeries(pts, color) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(plotX - 8, plotY - 12, (plotW + 16) * animP(), plotH + 24);
+      ctx.clip();
+      trace(pts);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = post ? 4 : 4.5;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const bookPts = pointsFor(series.books, bookMax);
+    const pagePts = pageMax ? pointsFor(series.pages, pageMax) : null;
+    if (pagePts) strokeSeries(pagePts, pagesColor);
+    strokeSeries(bookPts, booksColor);
+
+    ctx.fillStyle = theme.muted;
+    ctx.font = fontTitleExact(theme, post ? 18 : 22);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    bookPts.forEach(function (pt, i) {
+      ctx.fillText(months[i], pt.x, monthsY);
+    });
+    ctx.textBaseline = "alphabetic";
+    ctx.textAlign = "center";
   }
 
   function readingGoal() {
