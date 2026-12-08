@@ -34,7 +34,6 @@ body {
   padding: 40px 24px 80px;
 }
 
-.hero h1,
 .eyebrow {
   font-family: "Cormorant Garamond", Georgia, serif;
 }
@@ -48,6 +47,7 @@ body {
 }
 
 .hero h1 {
+  font-family: Outfit, system-ui, sans-serif;
   font-size: clamp(2.1rem, 5vw, 3.4rem);
   font-weight: 600;
   line-height: 1.05;
@@ -84,6 +84,23 @@ body {
 .import-card.dragover {
   background: #fff3e8;
   border-color: var(--accent);
+}
+
+.import-card.is-loaded {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 12px 16px;
+  border-style: solid;
+  cursor: default;
+}
+
+.import-card.is-loaded .import-copy,
+.import-card.is-loaded .hint,
+.import-card.is-loaded .filename,
+.import-card.is-loaded #sample-btn {
+  display: none;
 }
 
 .import-copy {
@@ -153,6 +170,13 @@ body {
 
 .btn-primary:disabled:hover {
   background: var(--accent);
+}
+
+.btn-download {
+  display: flex;
+  width: fit-content;
+  margin: 16px auto 0;
+  padding: 12px 22px;
 }
 
 .btn-ghost,
@@ -491,13 +515,18 @@ input[type="color"] {
   height: 42px;
   border: 0;
   border-radius: 999px;
-  background: #efe4d8;
+  background: #c4aa94;
   color: var(--ink);
   font-size: 1.6rem;
   line-height: 1;
   cursor: pointer;
   display: grid;
   place-items: center;
+  box-shadow: inset 0 0 0 1px rgba(28, 20, 16, 0.08);
+}
+
+.story-nav:hover:not(:disabled) {
+  background: #b2947c;
 }
 
 .story-nav:disabled {
@@ -513,11 +542,10 @@ input[type="color"] {
 .site-footer {
   margin-top: 48px;
   text-align: center;
-  font-family: "Bebas Neue", sans-serif;
-  font-size: 0.95rem;
-  font-style: normal;
-  font-weight: 400;
-  letter-spacing: 0.14em;
+  font-family: Outfit, system-ui, sans-serif;
+  font-size: 0.78rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
   color: #b09a8c;
 }
 

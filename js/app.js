@@ -19,6 +19,7 @@
   const els = {
     dropzone: document.getElementById("dropzone"),
     file: document.getElementById("file-input"),
+    chooseFile: document.getElementById("choose-file-label"),
     sample: document.getElementById("sample-btn"),
     status: document.getElementById("status"),
     filename: document.getElementById("filename"),
@@ -176,6 +177,7 @@
   });
   els.dropzone.addEventListener("click", function (event) {
     if (event.target.closest("label, button, a")) return;
+    if (els.dropzone.classList.contains("is-loaded")) return;
     els.file.click();
   });
   ["dragenter", "dragover"].forEach(function (name) {
@@ -281,6 +283,12 @@
   initBgPicks();
   if (els.file.files && els.file.files[0]) readFile(els.file.files[0]);
 
+  function showLoadedImport() {
+    els.filename.hidden = true;
+    els.dropzone.classList.add("is-loaded");
+    if (els.chooseFile) els.chooseFile.textContent = "Change file";
+  }
+
   function readFile(file) {
     els.filename.hidden = false;
     els.filename.textContent = "Selected: " + file.name;
@@ -308,6 +316,7 @@
       els.workspace.hidden = false;
       addVisible();
       const sourceLabel = state.source === "goodreads" ? "Goodreads" : "StoryGraph";
+      showLoadedImport();
       setStatus("Loaded " + state.books.length + " books from " + sourceLabel + " (" + label + "). Covers fill in across as many stories as needed.");
       loadCovers(state.books);
     } catch (error) {
@@ -2436,7 +2445,7 @@
     const stats = els.includeStats && els.includeStats.checked ? buildStatSlides(books) : [];
     const totalSlides = 1 + pages.length + stats.length;
     const theme = currentTheme();
-    const title = els.title.value || "2026 Reads";
+    const title = els.title.value || "My 2026 Reads";
     const sampleGrid = packGrid(Math.min(perPage, books.length || perPage));
 
     els.slideSummary.textContent =
@@ -4019,9 +4028,9 @@
     const year = els.year.value;
     const month = els.month.value;
     const monthName = els.month.selectedOptions[0] ? els.month.selectedOptions[0].text : "";
-    if (month && year) els.title.value = monthName + " " + year + " Reads";
-    else if (year) els.title.value = year + " Reads";
-    else els.title.value = "2026 Reads";
+    if (month && year) els.title.value = "My " + monthName + " " + year + " Reads";
+    else if (year) els.title.value = "My " + year + " Reads";
+    else els.title.value = "My 2026 Reads";
   }
 
   function storySlug() {
