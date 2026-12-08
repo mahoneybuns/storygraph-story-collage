@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Year End Reading Collages</title>
+    <title>Year End Shelf Review</title>
     <link rel="icon" href="favicon.png" type="image/png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -16,11 +16,8 @@
   <body>
     <div class="page">
       <header class="hero">
-        <h1>Year End Reading Collages</h1>
-        <p class="lede">
-          Import a StoryGraph or Goodreads CSV. The first slide is a title card;
-          stats adapt to the source, then covers fill as many frames as you need.
-        </p>
+        <h1>Year End Shelf Review</h1>
+        <p class="lede">Turn a StoryGraph or Goodreads export into an animated recap for Instagram.</p>
       </header>
 
       <section class="import-card" id="dropzone">
@@ -30,7 +27,7 @@
           <span>or click to choose a file. Nothing leaves this browser.</span>
         </div>
         <div class="import-actions">
-          <label class="btn btn-primary" for="file-input">Choose CSV</label>
+          <label class="btn btn-primary" id="choose-file-label" for="file-input">Choose CSV</label>
           <button type="button" class="btn btn-ghost" id="sample-btn">Try sample library</button>
         </div>
         <p class="filename" id="filename" hidden></p>
@@ -166,7 +163,6 @@
               <input id="include-stats" type="checkbox" checked />
               Stat stories
             </label>
-            <button type="button" class="btn btn-primary" id="download-video-btn" title="Plays each story animation, then holds on it">Download video</button>
           </div>
           <p class="field-label">Background photo</p>
           <input id="bg-upload" class="file-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif" />
@@ -187,10 +183,11 @@
             </div>
           </div>
           <p class="hint preview-hint" id="slide-caption">Swipe or use the arrows. Upload in this order: title, covers, then stats.</p>
+          <button type="button" class="btn btn-primary btn-download" id="download-video-btn" title="Plays each story animation, then holds on it">Download video</button>
         </section>
       </section>
 
-      <footer class="site-footer">Created By Grace Mahoney</footer>
+      <footer class="site-footer">Created by Grace Mahoney</footer>
     </div>
     <script src="js/app.js"></script>
   </body>
