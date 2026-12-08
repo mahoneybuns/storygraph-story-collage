@@ -514,6 +514,17 @@ input[type="color"] {
   margin: 4px 0 0;
 }
 
+.site-footer {
+  margin-top: 48px;
+  text-align: center;
+  font-family: "Bebas Neue", sans-serif;
+  font-size: 0.95rem;
+  font-style: normal;
+  font-weight: 400;
+  letter-spacing: 0.14em;
+  color: #b09a8c;
+}
+
 @media (max-width: 900px) {
   .workspace {
     grid-template-columns: 1fr;
