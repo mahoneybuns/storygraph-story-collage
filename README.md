@@ -28,6 +28,6 @@ Then open [http://localhost:5173](http://localhost:5173).
 1. Drop a StoryGraph or Goodreads CSV, or click **Try sample library**.
 2. Filter by year, month, and read status.
 3. Click covers to add them to the story (order is the order you click).
-4. Pick a layout and color theme, edit the title, then **Download story**.
+4. Pick a layout and color theme, edit the title, then **Download video**.
 
 Everything stays in the browser. The CSV is not uploaded anywhere.
