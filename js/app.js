@@ -1774,7 +1774,7 @@
   const MOTION_MS = 1200;
   const VIDEO_FPS = 20;
   const VIDEO_FRAME_MS = 1000 / VIDEO_FPS;
-  const VIDEO_HOLD_MS = 1800;
+  const VIDEO_HOLD_MS = 2000;
 
   function coverAspect() {
     return 2 / 3;
@@ -4178,6 +4178,11 @@
         await encodeCanvas(holdDur, false);
         await sleep(0);
       }
+      // One more copy of the last frame so a player that clips the final sample still shows the end hold.
+      if (draws.length) {
+        paintStoryFrame(draws, ctx, draws.length - 1, MOTION_MS, true);
+        await encodeCanvas(animDur, false);
+      }
       await encoder.flush();
       if (encoderError) throw encoderError;
       muxer.finalize();
@@ -4222,6 +4227,11 @@
         paintStoryFrame(draws, ctx, s, MOTION_MS, true);
         if (track.requestFrame) track.requestFrame();
         await sleep(VIDEO_HOLD_MS);
+      }
+      // Stopping drops the last captured frame. Capture it once more so the end hold survives.
+      if (draws.length && track.requestFrame) {
+        track.requestFrame();
+        await sleep(VIDEO_FRAME_MS * 2);
       }
       rec.stop();
       await stopped;
