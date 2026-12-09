@@ -1681,15 +1681,33 @@ addSampleToTrack_fn = function(track, sample) {
     if (__privateGet(this, _options).fastStart !== "fragmented") {
       let lastTableEntry = last(track.timeToSampleTable);
       if (lastTableEntry.sampleCount === 1) {
+        // This entry was only the previous sample's guessed duration. Replace it
+        // with the real gap up to the sample we are adding now.
         lastTableEntry.sampleDelta = delta;
-        lastTableEntry.sampleCount++;
-      } else if (lastTableEntry.sampleDelta === delta) {
-        lastTableEntry.sampleCount++;
-      } else {
+        const entryBefore = track.timeToSampleTable[track.timeToSampleTable.length - 2];
+        if (entryBefore && entryBefore.sampleDelta === delta) {
+          entryBefore.sampleCount++;
+          track.timeToSampleTable.pop();
+          lastTableEntry = entryBefore;
+        }
+      } else if (lastTableEntry.sampleDelta !== delta) {
+        // Pull the previous sample out of the run that guessed its duration.
         lastTableEntry.sampleCount--;
         track.timeToSampleTable.push({
-          sampleCount: 2,
+          sampleCount: 1,
           sampleDelta: delta
+        });
+        lastTableEntry = last(track.timeToSampleTable);
+      }
+      // Record this sample's own duration. Otherwise the last sample keeps the
+      // previous gap, and the final hold in a video lasts only one frame.
+      const durationInTimescale = intoTimescale(sample.duration, track.timescale);
+      if (lastTableEntry.sampleDelta === durationInTimescale) {
+        lastTableEntry.sampleCount++;
+      } else {
+        track.timeToSampleTable.push({
+          sampleCount: 1,
+          sampleDelta: durationInTimescale
         });
       }
       const lastCompositionTimeOffsetTableEntry = last(track.compositionTimeOffsetTable);
