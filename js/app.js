@@ -1765,6 +1765,7 @@
 
   let renderToken = 0;
   let slideDraws = [];
+  let slideKinds = [];
   let motion = null;
   let motionFrame = 0;
   let motionNow = null;
@@ -1775,6 +1776,15 @@
   const VIDEO_FPS = 20;
   const VIDEO_FRAME_MS = 1000 / VIDEO_FPS;
   const VIDEO_HOLD_MS = 3000;
+  const VIDEO_EXTRA_HOLD_MS = 1000;
+
+  function holdMs(index, count) {
+    const kind = slideKinds[index] || "";
+    const graph = kind === "recap";
+    const genre = kind === "genres" || kind === "moods";
+    const last = index === count - 1;
+    return VIDEO_HOLD_MS + (graph || genre || last ? VIDEO_EXTRA_HOLD_MS : 0);
+  }
 
   function coverAspect() {
     return 2 / 3;
@@ -2653,6 +2663,9 @@
   function commitSlides(slides, keepIndex) {
     slideDraws = slides.map(function (slide) {
       return slide.draw;
+    });
+    slideKinds = slides.map(function (slide) {
+      return slideKind(slide.label);
     });
     const existing = els.strip.querySelectorAll(".phone");
     const reusable =
@@ -4161,7 +4174,6 @@
       encoder.configure(config);
       const animFrames = Math.max(8, Math.round(MOTION_MS / VIDEO_FRAME_MS));
       const animDur = Math.round(VIDEO_FRAME_MS * 1000);
-      const holdDur = Math.round(VIDEO_HOLD_MS * 1000);
       let timestamp = 0;
       async function encodeCanvas(duration, key) {
         if (encoderError) throw encoderError;
@@ -4182,7 +4194,7 @@
           await encodeCanvas(animDur, i === 0);
         }
         paintStoryFrame(draws, ctx, s, MOTION_MS, true);
-        await encodeCanvas(holdDur, false);
+        await encodeCanvas(Math.round(holdMs(s, draws.length) * 1000), false);
         await sleep(0);
       }
       // One more copy of the last frame so a player that clips the final sample still shows the end hold.
@@ -4233,7 +4245,7 @@
         }
         paintStoryFrame(draws, ctx, s, MOTION_MS, true);
         if (track.requestFrame) track.requestFrame();
-        await sleep(VIDEO_HOLD_MS);
+        await sleep(holdMs(s, draws.length));
       }
       // Stopping drops the last captured frame. Capture it once more so the end hold survives.
       if (draws.length && track.requestFrame) {
@@ -4301,7 +4313,9 @@
       return recordWebm(draws, canvas, ctx, width, height);
     }).then(function (blob) {
       const ext = saveVideoBlob(blob);
-      const seconds = Math.round((draws.length * (MOTION_MS + VIDEO_HOLD_MS)) / 1000);
+      let timeline = 0;
+      for (let i = 0; i < draws.length; i += 1) timeline += MOTION_MS + holdMs(i, draws.length);
+      const seconds = Math.round(timeline / 1000);
       setStatus("Video downloaded (" + seconds + "s, ." + ext + ").");
     }).then(finishRecording, function (error) {
       setStatus(error && error.message ? error.message : "Could not record the video.");
