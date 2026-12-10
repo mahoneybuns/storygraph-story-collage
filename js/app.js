@@ -1774,7 +1774,7 @@
   const MOTION_MS = 1200;
   const VIDEO_FPS = 20;
   const VIDEO_FRAME_MS = 1000 / VIDEO_FPS;
-  const VIDEO_HOLD_MS = 2000;
+  const VIDEO_HOLD_MS = 3000;
 
   function coverAspect() {
     return 2 / 3;
@@ -2538,6 +2538,13 @@
   function animP() {
     const u = motionLinear();
     return u >= 1 ? 1 : easeOut(u);
+  }
+
+  function chartP() {
+    const u = motionLinear();
+    if (u >= 1) return 1;
+    const t = Math.max(0, Math.min(1, u));
+    return t * t * (3 - 2 * t);
   }
 
   function delayedP(start) {
@@ -3723,7 +3730,7 @@
     function strokeSeries(pts, color) {
       ctx.save();
       ctx.beginPath();
-      ctx.rect(plotX - 8, plotY - 12, (plotW + 16) * animP(), plotH + 24);
+      ctx.rect(plotX - 8, plotY - 12, (plotW + 16) * chartP(), plotH + 24);
       ctx.clip();
       trace(pts);
       ctx.strokeStyle = color;
