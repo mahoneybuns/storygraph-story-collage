@@ -1,8 +1,14 @@
 (function () {
   const STORY = { width: 1080, height: 1920 };
+  // Instagram Stories cover about the top 14% with the profile row and progress bars.
+  const STORY_TOP_SAFE = 290;
 
   function vy(px) {
     return Math.round((px * STORY.height) / 1920);
+  }
+
+  function belowTopSafe(baseline, ascent) {
+    return Math.max(baseline, STORY_TOP_SAFE + ascent);
   }
 
   function isPost() {
@@ -3147,7 +3153,7 @@
     const chartGap = showChart ? (post ? 28 : 40) : 0;
     const legendLead = post ? 46 : 52;
     const monthTail = post ? 34 : 42;
-    const topPad = post ? 24 : 56;
+    const topPad = post ? 24 : STORY_TOP_SAFE;
     const bottomPad = post ? 70 : 96;
     const room =
       STORY.height - topPad - bottomPad - recapH - (showChart ? chartGap + legendLead + monthTail : 0);
@@ -3200,8 +3206,9 @@
   }
 
   function drawStatHeader(ctx, theme, kicker, headline, sub) {
-    const kickerY = vy(220);
-    const headY = vy(310);
+    const kickerAscent = Math.round(uiCanvas(theme, 22) * 0.8);
+    const kickerY = belowTopSafe(vy(220), kickerAscent);
+    const headY = kickerY + vy(90);
     const subY = headY + Math.round(titleCanvas(theme, 72) * 0.55) + Math.round(uiCanvas(theme, 28) * 0.35);
     fadeUp(ctx, animP(), 16, function () {
       ctx.textAlign = "center";
@@ -3381,10 +3388,12 @@
     fadeUp(ctx, animP(), 16, function () {
       ctx.fillStyle = theme.ink;
       ctx.font = fontTitle(theme, post ? 68 : 76);
-      ctx.fillText(headline, STORY.width / 2, post ? STORY.height / 2 : vy(300));
+      const headAscent = Math.round(titleCanvas(theme, post ? 68 : 76) * 0.8);
+      const headY = post ? STORY.height / 2 : belowTopSafe(vy(300), headAscent);
+      ctx.fillText(headline, STORY.width / 2, headY);
       ctx.fillStyle = theme.muted;
       ctx.font = fontUi(theme, 28);
-      ctx.fillText(note, STORY.width / 2, post ? STORY.height / 2 + 70 : vy(440));
+      ctx.fillText(note, STORY.width / 2, post ? STORY.height / 2 + 70 : headY + vy(140));
     });
     drawPageMark(ctx, page, total, theme);
   }
@@ -3394,9 +3403,10 @@
     const post = isPost();
     ctx.textAlign = "center";
     const headSpec = post ? 64 : 76;
+    const headAscent = Math.round(titleCanvas(theme, headSpec) * 0.8);
     const headY = post
-      ? 92 + Math.round(titleCanvas(theme, headSpec) * 0.8)
-      : vy(210) + Math.round(titleCanvas(theme, headSpec) * 0.8);
+      ? 92 + headAscent
+      : belowTopSafe(vy(210) + headAscent, headAscent);
     const vibeText = vibe ? "Your vibe · " + vibe : "";
     const vibeGap = vibeText ? (post ? 52 : 64) : 0;
     fadeUp(ctx, animP(), 16, function () {
@@ -3530,7 +3540,9 @@
     paintBase(ctx, theme, 6);
     const post = isPost();
     ctx.textAlign = "center";
-    const headY = post ? 92 + titleCanvas(theme, 60) : vy(260);
+    const headY = post
+      ? 92 + titleCanvas(theme, 60)
+      : belowTopSafe(vy(260), Math.round(titleCanvas(theme, 76) * 0.8));
     fadeUp(ctx, animP(), 16, function () {
       ctx.fillStyle = theme.ink;
       ctx.font = fontTitle(theme, post ? 60 : 76);
@@ -3848,7 +3860,7 @@
       titleToHero +
       afterHero;
     let kickerY = (STORY.height - stack) / 2 + kickerAscent;
-    const minKicker = post ? 56 : 120;
+    const minKicker = post ? 56 : STORY_TOP_SAFE + kickerAscent;
     if (kickerY < minKicker) kickerY = minKicker;
 
     ctx.fillStyle = theme.accent;
