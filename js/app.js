@@ -1773,7 +1773,7 @@
   let titleKey = "";
   let videoRecording = false;
   const MOTION_MS = 1200;
-  const VIDEO_FPS = 20;
+  const VIDEO_FPS = 30;
   const VIDEO_FRAME_MS = 1000 / VIDEO_FPS;
   const VIDEO_HOLD_MS = 3000;
   const VIDEO_EXTRA_HOLD_MS = 1000;
@@ -4074,7 +4074,7 @@
   }
 
   function avcCandidates(width, height) {
-    const bitrate = width * height >= 1080 * 1600 ? 4500000 : 2800000;
+    const bitrate = width * height >= 1080 * 1600 ? 8000000 : 4000000;
     const codecs = ["avc1.4D0028", "avc1.42E01F", "avc1.4D0033", "avc1.640028"];
     const accel = ["prefer-hardware", "prefer-software"];
     const list = [];
@@ -4194,7 +4194,10 @@
           await encodeCanvas(animDur, i === 0);
         }
         paintStoryFrame(draws, ctx, s, MOTION_MS, true);
-        await encodeCanvas(Math.round(holdMs(s, draws.length) * 1000), false);
+        const holdFrames = Math.max(1, Math.round(holdMs(s, draws.length) / VIDEO_FRAME_MS));
+        for (let h = 0; h < holdFrames; h += 1) {
+          await encodeCanvas(animDur, false);
+        }
         await sleep(0);
       }
       // One more copy of the last frame so a player that clips the final sample still shows the end hold.
@@ -4244,8 +4247,13 @@
           if (wait > 0) await sleep(wait);
         }
         paintStoryFrame(draws, ctx, s, MOTION_MS, true);
-        if (track.requestFrame) track.requestFrame();
-        await sleep(holdMs(s, draws.length));
+        const holdFrames = Math.max(1, Math.round(holdMs(s, draws.length) / VIDEO_FRAME_MS));
+        const holdStart = performance.now();
+        for (let h = 0; h < holdFrames; h += 1) {
+          if (track.requestFrame) track.requestFrame();
+          const wait = holdStart + (h + 1) * VIDEO_FRAME_MS - performance.now();
+          if (wait > 0) await sleep(wait);
+        }
       }
       // Stopping drops the last captured frame. Capture it once more so the end hold survives.
       if (draws.length && track.requestFrame) {

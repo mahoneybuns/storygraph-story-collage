@@ -1,6 +1,6 @@
 # StoryGraph / Goodreads story collages
 
-A small local site that reads a **StoryGraph** or **Goodreads** CSV export and turns book covers into Instagram Story–sized collages (1080×1920).
+A small local site that reads a **StoryGraph** or **Goodreads** CSV export and turns book covers into Instagram Story–sized collages (1080×1920). **Download video** exports a 1080×1920 MP4 at 30 fps.
 
 ## How to export
 
