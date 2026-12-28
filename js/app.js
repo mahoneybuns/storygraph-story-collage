@@ -1203,7 +1203,7 @@
     (extra || []).forEach(function (genre) {
       if (genre && out.indexOf(genre) === -1) out.push(genre);
     });
-    return out.slice(0, 4);
+    return preferGenreOrder(out).slice(0, 4);
   }
 
   function uniqueUrls(list) {
@@ -1513,7 +1513,7 @@
           found.push(pretty);
         });
     });
-    return found.slice(0, 4);
+    return preferGenreOrder(found).slice(0, 4);
   }
 
   function canonicalGenre(raw) {
@@ -1538,14 +1538,129 @@
     if (/\bmystery|\bdetective\b/.test(t)) return "Mystery";
     if (/\bhorror\b/.test(t)) return "Horror";
     if (/young adult|^ya\b|juvenile/.test(t)) return "Young Adult";
-    if (/historical/.test(t)) return "Historical";
-    if (/dystop/.test(t)) return "Dystopia";
-    if (/adventure/.test(t)) return "Adventure";
+    if (/historical fiction/.test(t)) return "Historical Fiction";
     if (/memoir|biography|autobiograph/.test(t)) return "Memoir";
+    if (/^historical$/.test(t)) return "Historical";
+    if (/dystop/.test(t)) return "Dystopia";
+    if (/\badventure\b/.test(t) && !/\btravel\b/.test(t)) return "Adventure";
     if (/non-?fiction/.test(t)) return "Nonfiction";
     return label.replace(/\b\w/g, function (ch) {
       return ch.toUpperCase();
     });
+  }
+
+  // Store subjects mix a parent label (Nonfiction, Fiction & Literature) with the
+  // real shelf (History, Religion). Parents only fill in when nothing specific matched.
+  const GENRE_SHELF_RULES = [
+    ["Historical Fiction", "fiction", false, /historical fiction/],
+    ["Science Fiction", "fiction", false, /science fiction|\bdystopia\b/],
+    ["Fantasy", "fiction", false, /\bfantasy\b/],
+    ["Horror", "fiction", false, /\bhorror\b/],
+    ["Mystery & Thriller", "fiction", false, /\bmystery\b|\bthriller\b|\bdetective\b/],
+    ["Romance", "fiction", false, /\bromance\b/],
+    ["Classics", "fiction", false, /\bclassics\b/],
+    ["Literary Fiction", "fiction", false, /literary fiction/],
+    ["Young Adult", "fiction", false, /young adult/],
+    ["Poetry", "fiction", false, /\bpoetry\b/],
+    ["Adventure", "fiction", false, /\badventure\b/],
+    ["Biography", "nonfiction", false, /memoir|biograph|autobiograph/],
+    ["Art & Architecture", "nonfiction", false, /art & architecture|art history|\barchitecture\b/],
+    ["Literary Criticism", "nonfiction", false, /literary criticism|\bcriticism\b/],
+    ["History", "nonfiction", false, /\bhistory\b|archaeolog|arqueolog|antiquit/],
+    ["Religion & Spirituality", "nonfiction", false, /religion|spiritual/],
+    ["Philosophy", "nonfiction", false, /philosoph/],
+    ["Social Science", "nonfiction", false, /social science|anthropolog|sociolog|psycholog|\bsociety\b/],
+    ["Politics", "nonfiction", false, /politic/],
+    ["Science & Nature", "nonfiction", false, /science & nature|life science|\bscience\b|\bnature\b|\bgeography\b/],
+    ["Business", "nonfiction", false, /business|econom/],
+    ["Parenting", "nonfiction", false, /parenting|family & relationship/],
+    ["Health", "nonfiction", false, /\bhealth\b|\bfitness\b|pregnancy/],
+    ["Travel", "nonfiction", false, /\btravel\b/],
+    ["Essays", "nonfiction", false, /\bessays?\b/],
+    ["Fiction & Literature", "fiction", true, /fiction & literature|^fiction$|^literature$|\bfiction\b/],
+    ["Nonfiction", "nonfiction", true, /^nonfiction$|non-fiction/],
+  ];
+
+  function plainGenre(label) {
+    return String(label || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+  }
+
+  function matchShelf(label) {
+    const t = plainGenre(label);
+    if (!t) return null;
+    if (/\badventure\b/.test(t) && /\btravel\b/.test(t)) {
+      return { name: "Travel", family: "nonfiction", umbrella: false };
+    }
+    for (let i = 0; i < GENRE_SHELF_RULES.length; i += 1) {
+      const rule = GENRE_SHELF_RULES[i];
+      if (!rule[3].test(t)) continue;
+      return { name: rule[0], family: rule[1], umbrella: rule[2] };
+    }
+    return null;
+  }
+
+  function genreKeepRank(label) {
+    const t = String(label || "").toLowerCase();
+    if (t === "historical") return 0;
+    const shelf = matchShelf(t);
+    if (!shelf) return 2;
+    return shelf.umbrella ? 1 : 0;
+  }
+
+  function preferGenreOrder(genres) {
+    return (genres || [])
+      .map(function (name, index) {
+        return { name: name, index: index, rank: genreKeepRank(name) };
+      })
+      .sort(function (a, b) {
+        if (a.rank !== b.rank) return a.rank - b.rank;
+        return a.index - b.index;
+      })
+      .map(function (item) {
+        return item.name;
+      });
+  }
+
+  function shelfForBook(genres) {
+    const labels = genres || [];
+    const lowers = labels.map(function (label) {
+      return String(label || "").toLowerCase();
+    });
+    const fictionSignal = lowers.some(function (label) {
+      if (/non-?fiction/.test(label)) return false;
+      return /fiction|classic|horror|fantasy|romance|mystery|thriller|poetry|science fiction|dystopia|young adult/.test(
+        label
+      ) || (/\badventure\b/.test(label) && !/\btravel\b/.test(label));
+    });
+    const historySignal = lowers.some(function (label) {
+      return /\bhistory\b/.test(label);
+    });
+    const memoirSignal = lowers.some(function (label) {
+      return /memoir|biograph|autobiograph/.test(label);
+    });
+    const shelves = [];
+    function add(shelf) {
+      if (!shelf) return;
+      if (shelves.some(function (item) { return item.name === shelf.name; })) return;
+      shelves.push(shelf);
+    }
+    labels.forEach(function (label) {
+      const t = String(label || "").toLowerCase();
+      if (t === "historical") {
+        if (memoirSignal) add({ name: "Biography", family: "nonfiction", umbrella: false });
+        else if (fictionSignal && !historySignal) add({ name: "Historical Fiction", family: "fiction", umbrella: false });
+        else add({ name: "History", family: "nonfiction", umbrella: false });
+        return;
+      }
+      add(matchShelf(t));
+    });
+    const specific = shelves.filter(function (shelf) {
+      return !shelf.umbrella;
+    });
+    return specific[0] || shelves[0] || null;
   }
 
   function packOlDocs(docs) {
@@ -1989,12 +2104,8 @@
       });
     }
 
-    const genreCounts = countTags(
-      books,
-      function (book) {
-        return book.genres || [];
-      }
-    );
+    const genreStory = genreBreakdown(books);
+    const genreCounts = genreStory.slices;
     const moodCounts =
       state.source === "storygraph"
         ? countTags(books, function (book) {
@@ -2023,7 +2134,7 @@
         label: "Genres",
         books: [],
         draw: function (ctx, images, theme, page, total) {
-          drawPieSlide(ctx, "The genre", genreCounts.slice(0, 6), theme, page, total);
+          drawPieSlide(ctx, "The genre", withOther(genreCounts, 6), theme, page, total, null, genreStory.note);
         },
       });
     } else if (
@@ -2098,6 +2209,51 @@
     }
 
     return slides;
+  }
+
+  function genreFamilyNote(nonfiction, fiction) {
+    const total = nonfiction + fiction;
+    if (total < 2) return "";
+    if (nonfiction >= fiction) {
+      if (nonfiction === total) return "All " + total + " are nonfiction";
+      return nonfiction + " of " + total + " are nonfiction";
+    }
+    if (fiction === total) return "All " + total + " are fiction";
+    return fiction + " of " + total + " are fiction";
+  }
+
+  function genreBreakdown(books) {
+    const counts = {};
+    const families = {};
+    const order = [];
+    let nonfiction = 0;
+    let fiction = 0;
+    books.forEach(function (book) {
+      const shelf = shelfForBook(book.genres || []);
+      if (!shelf) return;
+      if (!counts[shelf.name]) {
+        order.push(shelf.name);
+        families[shelf.name] = shelf.family;
+      }
+      counts[shelf.name] = (counts[shelf.name] || 0) + 1;
+      if (shelf.family === "nonfiction") nonfiction += 1;
+      else if (shelf.family === "fiction") fiction += 1;
+    });
+    const specificNonfiction = order.some(function (name) {
+      return families[name] === "nonfiction" && name !== "Nonfiction";
+    });
+    const slices = order
+      .map(function (name) {
+        const label = name === "Nonfiction" && specificNonfiction ? "Other nonfiction" : name;
+        return { name: label, count: counts[name] };
+      })
+      .sort(function (a, b) {
+        return b.count - a.count;
+      });
+    return {
+      slices: slices,
+      note: genreFamilyNote(nonfiction, fiction),
+    };
   }
 
   function countTags(books, getter) {
@@ -3389,7 +3545,7 @@
     drawPageMark(ctx, page, total, theme);
   }
 
-  function drawPieSlide(ctx, headline, items, theme, page, total, vibe) {
+  function drawPieSlide(ctx, headline, items, theme, page, total, vibe, note) {
     paintBase(ctx, theme, 7);
     const post = isPost();
     ctx.textAlign = "center";
@@ -3397,7 +3553,7 @@
     const headY = post
       ? 92 + Math.round(titleCanvas(theme, headSpec) * 0.8)
       : vy(210) + Math.round(titleCanvas(theme, headSpec) * 0.8);
-    const vibeText = vibe ? "Your vibe · " + vibe : "";
+    const vibeText = note || (vibe ? "Your vibe · " + vibe : "");
     const vibeGap = vibeText ? (post ? 52 : 64) : 0;
     fadeUp(ctx, animP(), 16, function () {
       ctx.fillStyle = theme.ink;
